@@ -1,0 +1,88 @@
+// Importa e exporta o formato de texto do Anki (campos separados por tab).
+package io.github.lhpalma.flashcards.core
+
+data class ParsedCard(val front: String, val back: String, val tags: List<String>)
+
+data class ParsedDeck(
+    val deckName: String?, // último trecho do nome ("Livros::Psicologia::Meu Livro" → "Meu Livro")
+    val deckPath: List<String>?, // nome completo separado por "::": grupos e depois o deck
+    val cards: List<ParsedCard>,
+)
+
+private val BR = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
+private val BLOCK_END = Regex("</(div|p|li)>", RegexOption.IGNORE_CASE)
+private val TAG = Regex("<[^>]+>")
+private val MANY_NL = Regex("\n{3,}")
+private val HEADER = Regex("^#(\\w[\\w ]*):(.*)$")
+private val SPACES = Regex("\\s+")
+
+/** Converte o HTML simples que o Anki exporta em texto puro. */
+fun htmlToText(s: String): String =
+    s.replace(BR, "\n")
+        .replace(BLOCK_END, "\n")
+        .replace(TAG, "")
+        .replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
+        .replace(MANY_NL, "\n\n")
+        .trim()
+
+private fun splitTags(s: String): List<String> = s.trim().split(SPACES).filter { it.isNotEmpty() }
+
+fun parseAnki(text: String): ParsedDeck {
+    val cards = mutableListOf<ParsedCard>()
+    var deckName: String? = null
+    var deckPath: List<String>? = null
+    var tagCol = 3
+    var html = false
+    var sep = "\t"
+
+    for (raw in text.removePrefix("﻿").replace("\r", "").split("\n")) {
+        if (raw.isBlank()) continue
+        if (raw.startsWith("#")) {
+            val m = HEADER.find(raw) ?: continue
+            val key = m.groupValues[1].lowercase()
+            val value = m.groupValues[2].trim()
+            when (key) {
+                "deck" -> {
+                    val parts = value.split("::").map { it.trim() }.filter { it.isNotEmpty() }
+                    deckPath = parts.ifEmpty { null }
+                    deckName = parts.lastOrNull() ?: value
+                }
+                "tags column" -> tagCol = value.toIntOrNull()?.takeIf { it != 0 } ?: 3
+                "html" -> html = value == "true"
+                "separator" -> when (value) {
+                    "comma" -> sep = ","
+                    "semicolon" -> sep = ";"
+                    "tab" -> sep = "\t"
+                }
+            }
+            continue
+        }
+        val f = raw.split(sep)
+        if (f.size < 2) continue
+        fun clean(s: String) = if (html) htmlToText(s) else s.trim()
+        val front = clean(f[0])
+        val back = clean(f[1])
+        if (front.isEmpty() || back.isEmpty()) continue
+        cards.add(ParsedCard(front, back, splitTags(f.getOrNull(tagCol - 1) ?: "")))
+    }
+    return ParsedDeck(deckName, deckPath, cards)
+}
+
+/** [deckName] pode ser o caminho completo ("Livros::Meu Livro") para manter os grupos ao exportar. */
+fun toAnki(deckName: String, cards: List<ParsedCard>): String {
+    fun cell(s: String) = s.replace("\t", " ").replace(Regex("\r?\n"), "<br>")
+    val head = listOf("#separator:tab", "#html:true", "#deck:$deckName", "#tags column:3")
+    return (head + cards.map { listOf(cell(it.front), cell(it.back), it.tags.joinToString(" ")).joinToString("\t") })
+        .joinToString("\n") + "\n"
+}
+
+/** Nome de arquivo simples a partir do nome do deck. */
+fun slug(s: String): String {
+    val plain = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).replace(Regex("[\\u0300-\\u036f]"), "")
+    return plain.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifEmpty { "deck" }
+}

@@ -1,0 +1,255 @@
+package io.github.lhpalma.flashcards.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import io.github.lhpalma.flashcards.FlashcardsApp
+import io.github.lhpalma.flashcards.clock
+import io.github.lhpalma.flashcards.core.DayStat
+import io.github.lhpalma.flashcards.core.HeatCell
+import io.github.lhpalma.flashcards.core.MONTHS
+import io.github.lhpalma.flashcards.core.WEEKDAYS
+import io.github.lhpalma.flashcards.core.bestStreak
+import io.github.lhpalma.flashcards.core.buildHeatmap
+import io.github.lhpalma.flashcards.core.currentStreak
+import io.github.lhpalma.flashcards.core.dayKey
+import io.github.lhpalma.flashcards.core.tally
+import io.github.lhpalma.flashcards.core.weekdayIndex
+import io.github.lhpalma.flashcards.ui.components.Hint
+import io.github.lhpalma.flashcards.ui.components.Label
+import io.github.lhpalma.flashcards.ui.components.OutlineBox
+import io.github.lhpalma.flashcards.ui.components.Page
+import io.github.lhpalma.flashcards.ui.components.Panel
+import io.github.lhpalma.flashcards.ui.components.Seg
+import io.github.lhpalma.flashcards.ui.components.SegBar
+import io.github.lhpalma.flashcards.ui.theme.LocalLcd
+import io.github.lhpalma.flashcards.ui.theme.Type
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+
+data class ProgressUi(
+    val loaded: Boolean = false,
+    val map: Map<String, DayStat> = emptyMap(),
+    val cols: List<List<HeatCell>> = emptyList(),
+    val todayKey: String = "",
+    val streak: Int = 0,
+    val best: Int = 0,
+    val activeDays: Int = 0,
+    val total: Int = 0,
+    val ok: Int = 0,
+    val bestDay: Int = 0,
+    val mastered: Int = 0,
+    val goal: Int = 20,
+)
+
+class ProgressViewModel(app: FlashcardsApp) : ViewModel() {
+    private val repo = app.repo
+    // A conta muda quando há revisão nova ou quando o dia vira.
+    private val today = clock(60_000).map { dayKey(it) }.distinctUntilChanged()
+
+    val ui = combine(repo.observeGrades(), repo.observeMastered(), repo.observeSettings(), today) { logs, mastered, settings, todayKey ->
+        val now = System.currentTimeMillis()
+        val map = tally(logs)
+        val days = map.values
+        ProgressUi(
+            loaded = true,
+            map = map,
+            cols = buildHeatmap(map, now),
+            todayKey = todayKey,
+            streak = currentStreak(map, now),
+            best = bestStreak(map),
+            activeDays = days.size,
+            total = days.sumOf { it.n },
+            ok = days.sumOf { it.ok },
+            bestDay = days.maxOfOrNull { it.n } ?: 0,
+            mastered = mastered,
+            goal = maxOf(1, settings.dailyGoal),
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ProgressUi())
+}
+
+@Composable
+fun ProgressScreen(onBack: () -> Unit) {
+    val vm = appViewModel { ProgressViewModel(it) }
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val lcd = LocalLcd.current
+    var picked by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val flat = remember(ui.cols) { ui.cols.flatten() }
+    val sel = flat.find { it.key == (picked ?: ui.todayKey) } ?: flat.find { it.key == ui.todayKey }
+    val doneToday = ui.map[ui.todayKey]?.n ?: 0
+    val goalLit = Math.round(minOf(1f, doneToday.toFloat() / ui.goal) * 10)
+    val accuracy = if (ui.total > 0) Math.round(ui.ok * 100f / ui.total) else 0
+
+    Page(title = "Progresso", eyebrow = "FLASHCARDS // LOG", onBack = onBack) {
+        Panel {
+            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Label("Sequência", onPanel = true)
+                    Seg(ui.streak, size = 72.sp, onPanel = true)
+                    Label("Dias seguidos", onPanel = true)
+                }
+                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.SpaceBetween) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Label("Meta de hoje · $doneToday/${ui.goal}", onPanel = true)
+                        SegBar(
+                            goalLit, lcd.pt, lcd.pt.copy(alpha = 0.2f), height = 12.dp,
+                            modifier = Modifier.semantics { contentDescription = "$doneToday de ${ui.goal} revisões hoje" },
+                        )
+                    }
+                    Row {
+                        Label("Recorde", onPanel = true, modifier = Modifier.weight(1f))
+                        Label("${ui.best} D", color = lcd.pt)
+                    }
+                }
+            }
+        }
+
+        Panel {
+            Row(verticalAlignment = Alignment.Bottom) {
+                Label("Últimas 22 semanas", onPanel = true, heading = true, modifier = Modifier.weight(1f))
+                Text("${pad(ui.activeDays, 3)} DIAS ATIVOS", style = Type.mono(12.sp, 0.08.em))
+            }
+            if (ui.cols.isNotEmpty()) Heatmap(ui.cols, ui.todayKey, sel?.key) { picked = it }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Label("Toque num dia", onPanel = true, modifier = Modifier.weight(1f))
+                Row(Modifier.clearAndSetSemantics { }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Label("menos", onPanel = true)
+                    for (l in 0..4) Box(Modifier.size(10.dp).background(levelColor(l)))
+                    Label("mais", onPanel = true)
+                }
+            }
+            HorizontalDivider(thickness = 2.dp, color = lcd.pt.copy(alpha = 0.25f))
+            if (sel != null) {
+                val d = sel.date
+                Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, horizontalArrangement = Arrangement.SpaceBetween) {
+                    val style = Type.mono(14.sp, 0.06.em)
+                    Text("${WEEKDAYS[d.weekdayIndex()]} ${d.dayOfMonth} ${MONTHS[d.monthValue - 1]}", style = style)
+                    Text("${sel.n} FICHAS", style = style)
+                    Text(if (sel.n > 0) "${Math.round(sel.ok * 100f / sel.n)}% ACERTO" else "SEM ESTUDO", style = style)
+                }
+            }
+        }
+
+        Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            StatBox("Taxa de acerto", accuracy, 3, "por cento", Modifier.weight(1f))
+            StatBox("Revisões", ui.total, 4, "no total", Modifier.weight(1f))
+        }
+        Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            StatBox("Melhor dia", ui.bestDay, 3, "fichas em um dia", Modifier.weight(1f))
+            StatBox("Dominadas", ui.mastered, 3, "intervalo de 21 d ou mais", Modifier.weight(1f))
+        }
+    }
+}
+
+/**
+ * Intensidade de cada dia. O nível 0 ("sem estudo") é quase apagado de propósito; do nível 1 em diante, cada
+ * quadrado tem bom contraste contra o painel, para quem enxerga pouco ainda distinguir os dias estudados.
+ */
+@Composable
+private fun levelColor(level: Int) = LocalLcd.current.pt.copy(alpha = listOf(0.12f, 0.45f, 0.62f, 0.8f, 1f)[level])
+
+@Composable
+private fun Heatmap(cols: List<List<HeatCell>>, todayKey: String, selected: String?, onPick: (String) -> Unit) {
+    val lcd = LocalLcd.current
+    val gap = 3.dp
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // O quadrado encolhe em telas estreitas (22 colunas + rótulos dos dias + espaços).
+        val cell = ((maxWidth - 30.dp - gap * (cols.size - 1)) / cols.size).coerceIn(8.dp, 14.dp)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            // Meses, só na primeira coluna de cada mês.
+            Row(Modifier.padding(start = 30.dp).clearAndSetSemantics { }, horizontalArrangement = Arrangement.spacedBy(gap)) {
+                var last = -1
+                for (col in cols) {
+                    val m = col[0].date.monthValue - 1
+                    Box(Modifier.width(cell)) {
+                        if (m != last) {
+                            Text(MONTHS[m], style = Type.mono(10.sp, 0.04.em), color = lcd.pm, softWrap = false, modifier = Modifier.wrapContentWidth(unbounded = true, align = Alignment.Start))
+                        }
+                    }
+                    last = m
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(Modifier.width(24.dp).clearAndSetSemantics { }, verticalArrangement = Arrangement.spacedBy(gap)) {
+                    WEEKDAYS.forEachIndexed { i, w ->
+                        Box(Modifier.height(cell), contentAlignment = Alignment.CenterStart) {
+                            if (i % 2 == 1) Text(w, style = Type.mono(9.sp).copy(lineHeight = 9.sp), color = lcd.pm, softWrap = false)
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    for (col in cols) {
+                        Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+                            for (c in col) {
+                                val isSel = c.key == selected
+                                Box(
+                                    Modifier
+                                        .size(cell)
+                                        .then(if (c.future) Modifier else Modifier.background(levelColor(c.level)))
+                                        .then(if (isSel || c.key == todayKey) Modifier.border(if (isSel) 2.dp else 1.dp, lcd.pt) else Modifier)
+                                        .then(
+                                            if (c.future) Modifier.clearAndSetSemantics { }
+                                            else Modifier
+                                                .clickable { onPick(c.key) }
+                                                .semantics {
+                                                    contentDescription = "${c.date.dayOfMonth} de ${MONTHS[c.date.monthValue - 1]}: ${c.n} fichas"
+                                                    this.selected = isSel
+                                                },
+                                        ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatBox(label: String, value: Int, digits: Int, hint: String, modifier: Modifier) {
+    OutlineBox(modifier.fillMaxHeight()) {
+        Label(label)
+        Seg(value, digits = digits, size = 46.sp)
+        Hint(hint)
+    }
+}

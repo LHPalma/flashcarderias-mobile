@@ -1,0 +1,205 @@
+package io.github.lhpalma.flashcards.ui.screens
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import io.github.lhpalma.flashcards.BuildConfig
+import io.github.lhpalma.flashcards.FlashcardsApp
+import io.github.lhpalma.flashcards.core.LearningMode
+import io.github.lhpalma.flashcards.core.ago
+import io.github.lhpalma.flashcards.core.formatBytes
+import io.github.lhpalma.flashcards.data.BackupState
+import io.github.lhpalma.flashcards.data.Settings
+import io.github.lhpalma.flashcards.ui.components.Choice
+import io.github.lhpalma.flashcards.ui.components.ConfirmDialog
+import io.github.lhpalma.flashcards.ui.components.Hint
+import io.github.lhpalma.flashcards.ui.components.Key
+import io.github.lhpalma.flashcards.ui.components.KeyVariant
+import io.github.lhpalma.flashcards.ui.components.Label
+import io.github.lhpalma.flashcards.ui.components.OutlineBox
+import io.github.lhpalma.flashcards.ui.components.Page
+import io.github.lhpalma.flashcards.ui.components.Panel
+import io.github.lhpalma.flashcards.ui.components.Seg
+import io.github.lhpalma.flashcards.ui.components.up
+import io.github.lhpalma.flashcards.ui.theme.LocalLcd
+import io.github.lhpalma.flashcards.ui.theme.THEMES
+import io.github.lhpalma.flashcards.ui.theme.Type
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+class SettingsViewModel(private val app: FlashcardsApp) : ViewModel() {
+    private val repo = app.repo
+    val status = MutableStateFlow("")
+    val settings = repo.observeSettings().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), Settings())
+    val backup = repo.observeBackupState().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BackupState())
+    val dbBytes = MutableStateFlow(app.files.databaseBytes())
+
+    fun update(transform: (Settings) -> Settings) = viewModelScope.launch { repo.updateSettings(transform) }
+
+    suspend fun writeBackup(uri: Uri) {
+        status.value = try {
+            app.files.writeText(uri, repo.encodeBackup(repo.exportBackup()))
+            repo.markBackup()
+            "Backup salvo."
+        } catch (e: Exception) {
+            "Não consegui salvar o backup."
+        }
+    }
+
+    fun restore(uri: Uri) = viewModelScope.launch {
+        status.value = try {
+            val data = repo.decodeBackup(app.files.readText(uri))
+            repo.importBackup(data)
+            repo.markBackup() // os dados agora são iguais ao arquivo restaurado
+            dbBytes.value = app.files.databaseBytes()
+            "Backup restaurado."
+        } catch (e: Exception) {
+            e.message ?: "Não consegui ler o arquivo."
+        }
+    }
+}
+
+private const val STEP_HINT = "As revisões do dia sempre aparecem, sem limite."
+
+@Composable
+fun SettingsScreen(onBack: () -> Unit) {
+    val vm = appViewModel { SettingsViewModel(it) }
+    val s by vm.settings.collectAsStateWithLifecycle()
+    val backup by vm.backup.collectAsStateWithLifecycle()
+    val status by vm.status.collectAsStateWithLifecycle()
+    val dbBytes by vm.dbBytes.collectAsStateWithLifecycle()
+    val lcd = LocalLcd.current
+    var pendingRestore by remember { mutableStateOf<Uri?>(null) }
+    val saveBackup = rememberBackupSaver(vm::writeBackup)
+    val pickBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) pendingRestore = uri }
+
+    Page(title = "Ajustes", eyebrow = "FLASHCARDS // SETUP", onBack = onBack, status = status) {
+        OutlineBox(gap = 10.dp) {
+            Label("Tema da tela", heading = true)
+            for (pair in THEMES.chunked(2)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (t in pair) {
+                        Choice(t.label, s.theme == t.id, { vm.update { it.copy(theme = t.id) } }, Modifier.weight(1f)) {
+                            Row(Modifier.border(2.dp, lcd.panel)) {
+                                Box(Modifier.width(14.dp).height(22.dp).background(t.lcd.bg))
+                                Box(Modifier.width(14.dp).height(22.dp).background(t.lcd.panel))
+                            }
+                        }
+                    }
+                }
+            }
+            Hint("As teclas ERREI, DIFÍCIL, BOM e FÁCIL mantêm suas cores em todos os temas.")
+        }
+
+        OutlineBox(gap = 10.dp) {
+            Label("Como a ficha nova aprende", heading = true)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Choice("Rápido", s.learningMode == LearningMode.FAST, { vm.update { it.copy(learningMode = LearningMode.FAST) } }, Modifier.weight(1f))
+                Choice("Rigoroso", s.learningMode == LearningMode.STRICT, { vm.update { it.copy(learningMode = LearningMode.STRICT) } }, Modifier.weight(1f))
+            }
+            Hint(
+                if (s.learningMode == LearningMode.STRICT) {
+                    "Rigoroso: a ficha nova só vai para 1 dia depois de dois acertos. O primeiro Bom a traz de volta em 10 min, e o segundo confirma. Pede mais provas de que você lembrou, e repete mais."
+                } else {
+                    "Rápido: um Bom já manda a ficha nova para 1 dia. Sessões mais curtas, com menos repetição."
+                },
+            )
+        }
+
+        Stepper("Novas fichas por dia / deck", s.newPerDay, 0, 100, 5) { v -> vm.update { it.copy(newPerDay = v) } }
+        Stepper("Meta de revisões por dia", s.dailyGoal, 5, 200, 5) { v -> vm.update { it.copy(dailyGoal = v) } }
+        Hint(STEP_HINT)
+
+        OutlineBox(gap = 10.dp) {
+            Label("Seus dados", heading = true)
+            Hint("Tudo fica salvo neste aparelho. Faça backup para levar a outro celular, ou para o app web, e para se proteger se o aparelho for perdido.")
+            Row {
+                Hint("Último backup: ")
+                Text(ago(backup.lastAt, System.currentTimeMillis()).up(), style = Type.mono(13.sp))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Key("Exportar", saveBackup, Modifier.weight(1f), KeyVariant.OUTLINE)
+                Key("Restaurar", { pickBackup.launch(JSON_TYPES) }, Modifier.weight(1f), KeyVariant.OUTLINE)
+            }
+            Hint(
+                "Os dados ficam no armazenamento interno do app: o Android não os apaga para liberar espaço. Só se perdem se você " +
+                    "desinstalar o app ou limpar os dados dele. Se o backup do Android estiver ligado, ele também guarda uma cópia " +
+                    "na sua conta Google. Em uso: ${formatBytes(dbBytes)}.",
+            )
+        }
+
+        Hint("Flashcards ${BuildConfig.VERSION_NAME} · Android", Modifier.fillMaxWidth(), align = TextAlign.Center)
+    }
+
+    pendingRestore?.let { uri ->
+        ConfirmDialog(
+            title = "Restaurar backup",
+            message = "Restaurar este backup substitui todos os decks e o progresso atuais. Continuar?",
+            confirmLabel = "Restaurar",
+            onConfirm = { vm.restore(uri) },
+            onDismiss = { pendingRestore = null },
+        )
+    }
+}
+
+@Composable
+private fun Stepper(label: String, value: Int, min: Int, max: Int, step: Int, onChange: (Int) -> Unit) {
+    Panel(gap = 12.dp) {
+        Label(label, onPanel = true, heading = true)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            StepKey("−", "Diminuir: $label", value > min) { onChange(maxOf(min, value - step)) }
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { Seg(value, digits = 2, size = 72.sp, onPanel = true) }
+            StepKey("+", "Aumentar: $label", value < max) { onChange(minOf(max, value + step)) }
+        }
+    }
+}
+
+@Composable
+private fun StepKey(text: String, label: String, enabled: Boolean, onClick: () -> Unit) {
+    val lcd = LocalLcd.current
+    val shape = RoundedCornerShape(10.dp)
+    Box(
+        Modifier
+            .size(52.dp)
+            .alpha(if (enabled) 1f else 0.5f)
+            .clip(shape)
+            .border(2.dp, lcd.pt, shape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, style = Type.lcd(30.sp).copy(lineHeight = 30.sp), color = lcd.pt)
+    }
+}

@@ -1,0 +1,199 @@
+package io.github.lhpalma.flashcards.data
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.Query
+import androidx.room.Update
+import androidx.room.Upsert
+import io.github.lhpalma.flashcards.core.GradeAt
+import kotlinx.coroutines.flow.Flow
+
+/** Contagens de um deck vindas direto do SQL (sem o limite diário de fichas novas aplicado). */
+data class DeckCountRow(
+    val deckId: Long,
+    val total: Int,
+    val fresh: Int,
+    val learning: Int,
+    val review: Int,
+    val waiting: Int,
+    val nextDue: Long?,
+)
+
+data class DeckTally(val deckId: Long, val n: Int)
+
+@Dao
+interface FlashDao {
+    /* ---------- decks ---------- */
+
+    @Query("SELECT * FROM decks")
+    fun observeDecks(): Flow<List<Deck>>
+
+    @Query("SELECT * FROM decks")
+    suspend fun decks(): List<Deck>
+
+    @Query("SELECT * FROM decks WHERE id = :id")
+    fun observeDeck(id: Long): Flow<Deck?>
+
+    @Query("SELECT * FROM decks WHERE id = :id")
+    suspend fun deck(id: Long): Deck?
+
+    @Insert
+    suspend fun insertDeck(deck: Deck): Long
+
+    @Insert
+    suspend fun insertDecks(decks: List<Deck>)
+
+    @Query("UPDATE decks SET name = :name WHERE id = :id")
+    suspend fun renameDeck(id: Long, name: String)
+
+    @Query("UPDATE decks SET groupId = :groupId WHERE id = :id")
+    suspend fun moveDeck(id: Long, groupId: Long?)
+
+    @Query("UPDATE decks SET groupId = :to WHERE groupId = :from")
+    suspend fun moveDecksOutOf(from: Long, to: Long?)
+
+    @Query("DELETE FROM decks WHERE id = :id")
+    suspend fun deleteDeck(id: Long)
+
+    /* ---------- grupos ---------- */
+
+    @Query("SELECT * FROM deck_groups")
+    fun observeGroups(): Flow<List<Group>>
+
+    @Query("SELECT * FROM deck_groups")
+    suspend fun groups(): List<Group>
+
+    @Query("SELECT * FROM deck_groups WHERE id = :id")
+    fun observeGroup(id: Long): Flow<Group?>
+
+    @Query("SELECT * FROM deck_groups WHERE id = :id")
+    suspend fun group(id: Long): Group?
+
+    @Insert
+    suspend fun insertGroup(group: Group): Long
+
+    @Insert
+    suspend fun insertGroups(groups: List<Group>)
+
+    @Query("UPDATE deck_groups SET name = :name WHERE id = :id")
+    suspend fun renameGroup(id: Long, name: String)
+
+    @Query("UPDATE deck_groups SET parentId = :parentId WHERE id = :id")
+    suspend fun moveGroup(id: Long, parentId: Long?)
+
+    @Query("UPDATE deck_groups SET parentId = :to WHERE parentId = :from")
+    suspend fun moveGroupsOutOf(from: Long, to: Long?)
+
+    @Query("DELETE FROM deck_groups WHERE id = :id")
+    suspend fun deleteGroup(id: Long)
+
+    /* ---------- fichas ---------- */
+
+    @Query("SELECT * FROM cards WHERE deckId = :deckId ORDER BY id")
+    fun observeCardsOfDeck(deckId: Long): Flow<List<Card>>
+
+    @Query("SELECT * FROM cards WHERE deckId = :deckId")
+    suspend fun cardsOfDeck(deckId: Long): List<Card>
+
+    @Query("SELECT * FROM cards")
+    suspend fun allCards(): List<Card>
+
+    @Query("SELECT front FROM cards WHERE deckId = :deckId")
+    suspend fun frontsOfDeck(deckId: Long): List<String>
+
+    @Query("SELECT * FROM cards WHERE id = :id")
+    suspend fun card(id: Long): Card?
+
+    @Insert
+    suspend fun insertCard(card: Card): Long
+
+    @Insert
+    suspend fun insertCards(cards: List<Card>)
+
+    @Update
+    suspend fun updateCard(card: Card)
+
+    @Query("DELETE FROM cards WHERE id = :id")
+    suspend fun deleteCard(id: Long)
+
+    @Query("DELETE FROM cards WHERE deckId = :deckId")
+    suspend fun deleteCardsOfDeck(deckId: Long)
+
+    @Query("SELECT COUNT(*) FROM cards WHERE state = 'REVIEW' AND interval >= 21")
+    fun observeMastered(): Flow<Int>
+
+    /**
+     * Contagens por deck. Aprendizado conta pelo horário ([now]); revisão, pelo dia ([endOfDay]).
+     * As que estão em aprendizado mas ainda esperam o prazo ficam em `waiting`.
+     */
+    @Query(
+        """
+        SELECT deckId,
+            COUNT(*) AS total,
+            SUM(CASE WHEN state = 'NEW' THEN 1 ELSE 0 END) AS fresh,
+            SUM(CASE WHEN state = 'LEARNING' AND due <= :now THEN 1 ELSE 0 END) AS learning,
+            SUM(CASE WHEN state = 'REVIEW' AND due <= :endOfDay THEN 1 ELSE 0 END) AS review,
+            SUM(CASE WHEN state = 'LEARNING' AND due > :now THEN 1 ELSE 0 END) AS waiting,
+            MIN(CASE WHEN state = 'LEARNING' AND due > :now THEN due END) AS nextDue
+        FROM cards GROUP BY deckId
+        """,
+    )
+    fun observeDeckCounts(now: Long, endOfDay: Long): Flow<List<DeckCountRow>>
+
+    /* ---------- revisões ---------- */
+
+    @Insert
+    suspend fun insertReview(review: ReviewLog): Long
+
+    @Insert
+    suspend fun insertReviews(reviews: List<ReviewLog>)
+
+    @Query("SELECT ts, grade FROM reviews")
+    fun observeGrades(): Flow<List<GradeAt>>
+
+    @Query("SELECT deckId, COUNT(*) AS n FROM reviews WHERE ts >= :since AND wasNew = 1 GROUP BY deckId")
+    fun observeNewStarted(since: Long): Flow<List<DeckTally>>
+
+    @Query("SELECT deckId, COUNT(*) AS n FROM reviews WHERE ts >= :since AND wasNew = 1 GROUP BY deckId")
+    suspend fun newStarted(since: Long): List<DeckTally>
+
+    @Query("SELECT MIN(ts) FROM reviews")
+    suspend fun firstReviewTs(): Long?
+
+    @Query("SELECT COUNT(*) FROM reviews WHERE ts > :after")
+    suspend fun reviewsAfter(after: Long): Int
+
+    @Query("SELECT COUNT(*) FROM reviews")
+    fun observeReviewCount(): Flow<Int>
+
+    @Query("SELECT * FROM reviews")
+    suspend fun allReviews(): List<ReviewLog>
+
+    @Query("DELETE FROM reviews WHERE deckId = :deckId")
+    suspend fun deleteReviewsOfDeck(deckId: Long)
+
+    /* ---------- chave/valor ---------- */
+
+    @Query("SELECT value FROM meta WHERE `key` = :key")
+    fun observeMeta(key: String): Flow<String?>
+
+    @Query("SELECT value FROM meta WHERE `key` = :key")
+    suspend fun meta(key: String): String?
+
+    @Upsert
+    suspend fun putMeta(row: MetaRow)
+
+    /* ---------- restaurar backup ---------- */
+
+    @Query("DELETE FROM deck_groups")
+    suspend fun clearGroups()
+
+    @Query("DELETE FROM decks")
+    suspend fun clearDecks()
+
+    @Query("DELETE FROM cards")
+    suspend fun clearCards()
+
+    @Query("DELETE FROM reviews")
+    suspend fun clearReviews()
+}

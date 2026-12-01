@@ -1,0 +1,305 @@
+package io.github.lhpalma.flashcards.data
+
+import androidx.room.withTransaction
+import io.github.lhpalma.flashcards.core.BackupFacts
+import io.github.lhpalma.flashcards.core.CardState
+import io.github.lhpalma.flashcards.core.DAY_MS
+import io.github.lhpalma.flashcards.core.Grade
+import io.github.lhpalma.flashcards.core.ParsedCard
+import io.github.lhpalma.flashcards.core.SNOOZE_DAYS
+import io.github.lhpalma.flashcards.core.descendantIds
+import io.github.lhpalma.flashcards.core.endOfDay
+import io.github.lhpalma.flashcards.core.isDue
+import io.github.lhpalma.flashcards.core.newSrs
+import io.github.lhpalma.flashcards.core.schedule
+import io.github.lhpalma.flashcards.core.startOfDay
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.json.Json
+import java.util.Locale
+
+/** Contagens de um deck para hoje. */
+data class DeckCounts(
+    val total: Int,
+    val fresh: Int, // novos disponíveis hoje (respeitando o limite)
+    val learning: Int, // em aprendizado e já no prazo
+    val review: Int,
+    val waiting: Int, // em aprendizado, mas esperando o prazo (por exemplo, errou há 30 s)
+    val nextDue: Long?, // quando volta a primeira das que estão esperando
+) {
+    val todo: Int get() = fresh + learning + review
+
+    companion object {
+        val EMPTY = DeckCounts(0, 0, 0, 0, 0, null)
+    }
+}
+
+/** Aplica o limite de fichas novas do dia às contagens que vêm do banco. */
+fun DeckCountRow.withBudget(newBudget: Int): DeckCounts =
+    DeckCounts(total, minOf(fresh, maxOf(0, newBudget)), learning, review, waiting, nextDue)
+
+class InvalidBackupException : Exception("Arquivo de backup inválido.")
+
+/** Tudo o que as telas fazem com os dados. Espelha o `db.ts` do app web. */
+class Repository(private val db: AppDatabase) {
+    private val dao = db.dao()
+
+    val json = Json {
+        ignoreUnknownKeys = true
+        explicitNulls = false
+        coerceInputValues = true
+        encodeDefaults = true
+    }
+
+    /* ---------- configurações ---------- */
+
+    private fun decodeSettings(s: String?): Settings =
+        s?.let { runCatching { json.decodeFromString(Settings.serializer(), it) }.getOrNull() } ?: Settings()
+
+    fun observeSettings(): Flow<Settings> = dao.observeMeta(KEY_SETTINGS).map(::decodeSettings).distinctUntilChanged()
+
+    suspend fun settings(): Settings = decodeSettings(dao.meta(KEY_SETTINGS))
+
+    suspend fun saveSettings(s: Settings) {
+        dao.putMeta(MetaRow(KEY_SETTINGS, json.encodeToString(Settings.serializer(), s)))
+    }
+
+    suspend fun updateSettings(transform: (Settings) -> Settings) = saveSettings(transform(settings()))
+
+    /* ---------- observação ---------- */
+
+    fun observeDecks() = dao.observeDecks()
+    fun observeDeck(id: Long) = dao.observeDeck(id)
+    fun observeGroups() = dao.observeGroups()
+    fun observeGroup(id: Long) = dao.observeGroup(id)
+    fun observeCardsOfDeck(deckId: Long) = dao.observeCardsOfDeck(deckId)
+    fun observeGrades() = dao.observeGrades()
+    fun observeMastered() = dao.observeMastered()
+
+    /**
+     * Contagens de todos os decks. [clock] emite a hora atual de tempos em tempos: as fichas em aprendizado
+     * vencem com o tempo, e sem isso a tela só se atualizaria quando algo mudasse no banco.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeCounts(clock: Flow<Long>): Flow<Map<Long, DeckCounts>> = clock.flatMapLatest { now ->
+        combine(
+            dao.observeDeckCounts(now, endOfDay(now)),
+            dao.observeNewStarted(startOfDay(now)),
+            observeSettings(),
+        ) { rows, started, settings ->
+            val startedBy = started.associate { it.deckId to it.n }
+            rows.associate { it.deckId to it.withBudget(settings.newPerDay - (startedBy[it.deckId] ?: 0)) }
+        }
+    }
+
+    /* ---------- decks e grupos ---------- */
+
+    suspend fun createDeck(name: String, groupId: Long? = null): Long =
+        dao.insertDeck(Deck(name = name.trim().ifEmpty { "Novo deck" }, createdAt = System.currentTimeMillis(), groupId = groupId))
+
+    suspend fun renameDeck(id: Long, name: String) {
+        val clean = name.trim()
+        if (clean.isNotEmpty()) dao.renameDeck(id, clean)
+    }
+
+    suspend fun createGroup(name: String, parentId: Long? = null): Long =
+        dao.insertGroup(Group(name = name.trim().ifEmpty { "Novo grupo" }, parentId = parentId, createdAt = System.currentTimeMillis()))
+
+    suspend fun renameGroup(id: Long, name: String) {
+        val clean = name.trim()
+        if (clean.isNotEmpty()) dao.renameGroup(id, clean)
+    }
+
+    suspend fun moveDeck(deckId: Long, groupId: Long?) = dao.moveDeck(deckId, groupId)
+
+    /** Move um grupo para dentro de outro (ou para a raiz). Recusa mover para dentro de si mesmo ou de um descendente. */
+    suspend fun moveGroup(id: Long, parentId: Long?) {
+        if (parentId != null && parentId in descendantIds(dao.groups(), id)) {
+            throw IllegalArgumentException("Não dá para mover um grupo para dentro dele mesmo.")
+        }
+        dao.moveGroup(id, parentId)
+    }
+
+    /** Apaga só o grupo. Subgrupos e decks dele sobem para o grupo-pai (ou para a raiz). */
+    suspend fun deleteGroup(id: Long) = db.withTransaction {
+        val group = dao.group(id) ?: return@withTransaction
+        dao.moveGroupsOutOf(id, group.parentId)
+        dao.moveDecksOutOf(id, group.parentId)
+        dao.deleteGroup(id)
+    }
+
+    /** Garante que o caminho de grupos exista (ex.: ["Livros", "Psicologia"]) e devolve o último. */
+    suspend fun ensureGroupPath(path: List<String>): Long? = db.withTransaction {
+        fun norm(s: String) = s.trim().lowercase(Locale.forLanguageTag("pt-BR"))
+        var parent: Long? = null
+        for (raw in path) {
+            val name = raw.trim()
+            if (name.isEmpty()) continue
+            val hit = dao.groups().find { it.parentId == parent && norm(it.name) == norm(name) }
+            parent = hit?.id ?: createGroup(name, parent)
+        }
+        parent
+    }
+
+    suspend fun deleteDeck(id: Long) = db.withTransaction {
+        dao.deleteCardsOfDeck(id)
+        dao.deleteReviewsOfDeck(id)
+        dao.deleteDeck(id)
+    }
+
+    /* ---------- fichas ---------- */
+
+    /** Acrescenta fichas ao deck, pulando as que têm a mesma frente de uma que já existe. Devolve quantas entraram. */
+    suspend fun addCards(deckId: Long, parsed: List<ParsedCard>): Int = db.withTransaction {
+        val existing = dao.frontsOfDeck(deckId).toHashSet()
+        val now = System.currentTimeMillis()
+        val rows = parsed.filter { existing.add(it.front) }.map { Card.create(deckId, it.front, it.back, it.tags, newSrs(now), now) }
+        dao.insertCards(rows)
+        rows.size
+    }
+
+    data class ImportResult(val deckId: Long, val groupId: Long?, val added: Int)
+
+    /**
+     * Importa um deck inteiro de uma vez: cria os grupos do caminho, o deck e todas as fichas numa só
+     * transação. Ou entra tudo, ou nada. [path] é o caminho completo: os grupos e, por último, o deck.
+     */
+    suspend fun importDeck(path: List<String>, parsed: List<ParsedCard>): ImportResult {
+        require(path.isNotEmpty()) { "O deck precisa de um nome." }
+        return db.withTransaction {
+            val groupId = ensureGroupPath(path.dropLast(1))
+            val deckId = createDeck(path.last(), groupId)
+            ImportResult(deckId, groupId, addCards(deckId, parsed))
+        }
+    }
+
+    /** Cria ([card] nulo) ou edita uma ficha. */
+    suspend fun saveCard(deckId: Long, card: Card?, front: String, back: String, tags: List<String>) {
+        if (card != null) {
+            val current = dao.card(card.id) ?: return
+            dao.updateCard(current.copy(front = front, back = back, tags = tags))
+        } else {
+            val now = System.currentTimeMillis()
+            dao.insertCard(Card.create(deckId, front, back, tags, newSrs(now), now))
+        }
+    }
+
+    /** O histórico de revisões fica, para não apagar dias de estudo do mapa de calor. */
+    suspend fun deleteCard(id: Long) = dao.deleteCard(id)
+
+    suspend fun cardsOfDeck(deckId: Long) = dao.cardsOfDeck(deckId)
+
+    /* ---------- fila de estudo ---------- */
+
+    /** Quantos cartões novos já foram iniciados hoje (para respeitar o limite diário). */
+    suspend fun newStudiedToday(now: Long, deckId: Long? = null): Int {
+        val started = dao.newStarted(startOfDay(now))
+        return if (deckId == null) started.sumOf { it.n } else started.find { it.deckId == deckId }?.n ?: 0
+    }
+
+    /**
+     * Fichas na ordem de estudo: aprendizado vencido, revisões do dia, depois cartões novos.
+     * [deckIds] limita a esses decks (um deck, um grupo inteiro); nulo = todos.
+     * O limite de fichas novas por dia vale para cada deck, igual ao que a tela inicial mostra.
+     */
+    suspend fun buildQueue(deckIds: List<Long>?, now: Long): List<Card> {
+        val all = deckIds?.flatMap { dao.cardsOfDeck(it) } ?: dao.allCards()
+        val settings = settings()
+        val learning = all.filter { it.state == CardState.LEARNING && isDue(it, now) }.sortedBy { it.due }
+        val reviews = all.filter { it.state == CardState.REVIEW && isDue(it, now) }.sortedBy { it.due }
+        val startedToday = dao.newStarted(startOfDay(now)).associate { it.deckId to it.n }
+        val fresh = all.filter { it.state == CardState.NEW }
+            .sortedBy { it.id }
+            .groupBy { it.deckId }
+            .toSortedMap()
+            .flatMap { (deckId, list) -> list.take(maxOf(0, settings.newPerDay - (startedToday[deckId] ?: 0))) }
+        return learning + reviews + fresh
+    }
+
+    /** Registra a resposta, atualiza o agendamento e devolve o cartão atualizado. */
+    suspend fun gradeCard(cardId: Long, grade: Grade, now: Long): Card {
+        val mode = settings().learningMode
+        return db.withTransaction {
+            val card = dao.card(cardId) ?: throw IllegalStateException("Cartão não encontrado")
+            val next = card.withSrs(schedule(card.srs, grade, now, mode))
+            dao.updateCard(next)
+            dao.insertReview(ReviewLog(cardId = cardId, deckId = card.deckId, ts = now, grade = grade, wasNew = card.state == CardState.NEW))
+            next
+        }
+    }
+
+    /* ---------- lembrete de backup ---------- */
+
+    private fun decodeBackupState(s: String?): BackupState =
+        s?.let { runCatching { json.decodeFromString(BackupState.serializer(), it) }.getOrNull() } ?: BackupState()
+
+    fun observeBackupState(): Flow<BackupState> = dao.observeMeta(KEY_BACKUP).map(::decodeBackupState)
+
+    suspend fun backupState(): BackupState = decodeBackupState(dao.meta(KEY_BACKUP))
+
+    private suspend fun putBackupState(s: BackupState) =
+        dao.putMeta(MetaRow(KEY_BACKUP, json.encodeToString(BackupState.serializer(), s)))
+
+    /** Registra que um backup acabou de ser feito (ou restaurado: nesse caso os dados são iguais ao arquivo). */
+    suspend fun markBackup(now: Long = System.currentTimeMillis()) = putBackupState(BackupState(lastAt = now))
+
+    /** "Depois": não lembrar por alguns dias. */
+    suspend fun snoozeBackup(now: Long = System.currentTimeMillis()) =
+        putBackupState(backupState().copy(snoozeUntil = now + SNOOZE_DAYS * DAY_MS))
+
+    suspend fun backupFacts(state: BackupState): BackupFacts = BackupFacts(
+        firstReviewAt = dao.firstReviewTs(),
+        reviewsSinceLast = state.lastAt?.let { dao.reviewsAfter(it) } ?: 0,
+    )
+
+    /** Muda sempre que há uma revisão nova: serve para refazer a conta do lembrete. */
+    fun observeReviewCount() = dao.observeReviewCount()
+
+    /* ---------- backup ---------- */
+
+    suspend fun exportBackup(): Backup = db.withTransaction {
+        Backup(
+            version = 2,
+            exportedAt = System.currentTimeMillis(),
+            groups = dao.groups(),
+            decks = dao.decks(),
+            cards = dao.allCards(),
+            reviews = dao.allReviews(),
+            settings = settings(),
+        )
+    }
+
+    fun encodeBackup(b: Backup): String = json.encodeToString(Backup.serializer(), b)
+
+    fun decodeBackup(text: String): Backup {
+        val b = try {
+            json.decodeFromString(Backup.serializer(), text)
+        } catch (e: Exception) {
+            throw InvalidBackupException()
+        }
+        if (b.version != 1 && b.version != 2) throw InvalidBackupException()
+        return b
+    }
+
+    /** Substitui tudo pelo conteúdo do backup. Ou entra tudo, ou nada muda. */
+    suspend fun importBackup(b: Backup) = db.withTransaction {
+        dao.clearGroups()
+        dao.clearDecks()
+        dao.clearCards()
+        dao.clearReviews()
+        dao.insertGroups(b.groups ?: emptyList())
+        dao.insertDecks(b.decks)
+        dao.insertCards(b.cards)
+        dao.insertReviews(b.reviews)
+        saveSettings(b.settings)
+    }
+
+    companion object {
+        private const val KEY_SETTINGS = "settings"
+        private const val KEY_BACKUP = "backup"
+    }
+}

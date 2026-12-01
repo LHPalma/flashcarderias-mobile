@@ -1,0 +1,185 @@
+package io.github.lhpalma.flashcards.ui
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.View
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelected
+import androidx.activity.ComponentActivity
+import androidx.test.core.app.ApplicationProvider
+import io.github.lhpalma.flashcards.AppNav
+import io.github.lhpalma.flashcards.FlashcardsApp
+import io.github.lhpalma.flashcards.core.CardState
+import io.github.lhpalma.flashcards.core.DAY_MS
+import io.github.lhpalma.flashcards.core.ParsedCard
+import io.github.lhpalma.flashcards.core.addDays
+import io.github.lhpalma.flashcards.data.ReviewLog
+import io.github.lhpalma.flashcards.data.Settings
+import io.github.lhpalma.flashcards.data.ThemeId
+import io.github.lhpalma.flashcards.ui.theme.FlashcardsTheme
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.runBlocking
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+
+/**
+ * Percorre o app com dados de exemplo, como uma pessoa faria, e salva uma imagem de cada tela em
+ * `app/build/screenshots/`. Serve de teste de fumaça (navegar, estudar, responder) e para conferir o visual
+ * sem precisar de um celular ou emulador.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(qualifiers = "w400dp-h860dp-xxhdpi")
+class ScreenshotTest {
+    @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+
+    private val out = File("build/screenshots").apply { mkdirs() }
+
+    /** Desenha todas as janelas abertas (a tela e, se houver, um diálogo por cima) numa imagem. */
+    private fun shot(name: String) {
+        rule.waitForIdle()
+        @Suppress("UNCHECKED_CAST")
+        val views = Class.forName("android.view.WindowManagerGlobal").let { c ->
+            val global = c.getMethod("getInstance").invoke(null)
+            (c.getDeclaredField("mViews").apply { isAccessible = true }.get(global) as List<View>).filter { it.isShown }
+        }
+        val main = rule.activity.window.decorView
+        val bmp = Bitmap.createBitmap(main.width, main.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        main.draw(canvas)
+        for (v in views) {
+            if (v === main) continue
+            canvas.drawColor(0x99000000.toInt()) // escurecimento atrás do diálogo
+            canvas.save()
+            canvas.translate((main.width - v.width) / 2f, (main.height - v.height) / 2f)
+            v.draw(canvas)
+            canvas.restore()
+        }
+        File(out, "$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    private fun waitText(text: String) = rule.waitUntil(10_000) {
+        rule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+    }
+
+    private fun waitDesc(text: String) = rule.waitUntil(10_000) {
+        rule.onAllNodesWithContentDescription(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+    }
+
+    private fun seed(app: FlashcardsApp) = runBlocking {
+        val repo = app.repo
+        val dao = app.db.dao()
+        repo.saveSettings(Settings(newPerDay = 10, dailyGoal = 30))
+        val words = listOf(
+            "the bread" to "o pão", "to wonder" to "perguntar-se", "although" to "embora", "the drawer" to "a gaveta",
+            "to borrow" to "pegar emprestado", "likewise" to "do mesmo modo", "the fog" to "a neblina", "to rely on" to "contar com",
+            "the ladder" to "a escada (de mão)", "meanwhile" to "enquanto isso", "to shrink" to "encolher", "the knee" to "o joelho",
+        )
+        val en = repo.importDeck(listOf("Idiomas", "Inglês"), words.map { ParsedCard(it.first, it.second, listOf("vocabulário")) }).deckId
+        repo.importDeck(
+            listOf("Idiomas", "Francês"),
+            listOf(ParsedCard("bonjour", "olá", listOf("saudações")), ParsedCard("merci", "obrigado", listOf("saudações"))),
+        )
+        val anat = repo.importDeck(
+            listOf("Anatomia"),
+            listOf(
+                ParsedCard("Maior osso do corpo", "Fêmur", listOf("ossos")),
+                ParsedCard("Músculo do braço que flexiona o cotovelo", "Bíceps braquial", listOf("músculos")),
+                ParsedCard("Quantos ossos tem o adulto?", "206", listOf("ossos")),
+            ),
+        ).deckId
+        val book = repo.importDeck(listOf("Livros", "Psicologia", "Rápido e Devagar"), listOf(ParsedCard("Sistema 1", "Rápido, automático, intuitivo", emptyList()))).deckId
+
+        // Algumas fichas já em revisão, com intervalos variados, para o histograma e as contagens.
+        val now = System.currentTimeMillis()
+        dao.cardsOfDeck(en).take(6).forEachIndexed { i, c ->
+            val interval = listOf(1, 3, 8, 21, 40, 2)[i]
+            dao.updateCard(c.copy(state = CardState.REVIEW, interval = interval, reps = 2, due = addDays(now, if (i < 2) 0 else interval)))
+        }
+        dao.cardsOfDeck(anat).forEach { dao.updateCard(it.copy(state = CardState.REVIEW, interval = 30, reps = 3, due = addDays(now, 12))) }
+        dao.cardsOfDeck(book).forEach { dao.updateCard(it.copy(state = CardState.REVIEW, interval = 5, reps = 1, due = addDays(now, 2))) }
+
+        // Histórico de estudo dos últimos meses, para o mapa de calor e a sequência.
+        val logs = mutableListOf<ReviewLog>()
+        for (d in 0 until 120) {
+            val n = when {
+                d < 9 -> 6 + (d * 7) % 25
+                d % 5 == 0 || d % 7 == 3 -> 0
+                else -> (d * 13) % 34
+            }
+            repeat(n) { k -> logs += ReviewLog(cardId = 1, deckId = en, ts = now - d * DAY_MS - k * 60_000L, grade = if (k % 5 == 0) 1 else 3, wasNew = false) }
+        }
+        dao.insertReviews(logs)
+        repo.markBackup(now - 2 * DAY_MS)
+    }
+
+    @Test
+    fun tour() {
+        val app = ApplicationProvider.getApplicationContext<FlashcardsApp>()
+        seed(app)
+        val theme = app.repo.observeSettings().map { it.theme }
+        rule.setContent {
+            val t by theme.collectAsStateWithLifecycle(ThemeId.AMBER)
+            FlashcardsTheme(t) { AppNav() }
+        }
+
+        waitText("INGLÊS")
+        shot("01-decks")
+
+        rule.onNodeWithText("[+] DECK").performClick()
+        waitText("NOVO DECK")
+        shot("02-new-deck")
+        rule.onNodeWithText("CANCELAR").performClick()
+
+        rule.onNodeWithText("▶ ESTUDAR TUDO", substring = true).performClick()
+        waitText("TOQUE PARA VER A RESPOSTA")
+        shot("03-study-front")
+        rule.onNodeWithText("▶ MOSTRAR RESPOSTA").performClick()
+        rule.mainClock.advanceTimeBy(800)
+        waitText("QUÃO BEM VOCÊ LEMBROU")
+        shot("04-study-back")
+        rule.onNodeWithContentDescription("Bom", substring = true).performClick()
+        rule.mainClock.advanceTimeBy(800)
+        waitText("TOQUE PARA VER A RESPOSTA")
+        rule.onNodeWithContentDescription("Sair do estudo").performClick()
+
+        waitDesc("Abrir deck Inglês")
+        rule.onNodeWithContentDescription("Abrir deck Inglês").performClick()
+        waitText("DISTRIBUIÇÃO POR ESTÁGIO")
+        shot("05-deck")
+        rule.onNodeWithText("THE BREAD").performClick()
+        waitText("EDITAR FICHA")
+        shot("06-card-editor")
+        rule.onNodeWithText("CANCELAR").performClick()
+        rule.onNodeWithContentDescription("Voltar").performClick()
+
+        waitDesc("Progresso")
+        rule.onNodeWithContentDescription("Progresso").performClick()
+        waitText("ÚLTIMAS 22 SEMANAS")
+        shot("07-progress")
+        rule.onNodeWithContentDescription("Voltar").performClick()
+
+        waitDesc("Configurações")
+        rule.onNodeWithContentDescription("Configurações").performClick()
+        waitText("TEMA DA TELA")
+        shot("08-settings")
+        rule.onNodeWithText("SÁLVIA").performClick()
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("SÁLVIA") and isSelected()).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("Voltar").performClick()
+        waitText("INGLÊS")
+        shot("09-decks-sage")
+    }
+}

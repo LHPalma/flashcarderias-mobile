@@ -1,0 +1,246 @@
+package io.github.lhpalma.flashcards.data
+
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import io.github.lhpalma.flashcards.core.CardState
+import io.github.lhpalma.flashcards.core.DAY_MS
+import io.github.lhpalma.flashcards.core.LearningMode
+import io.github.lhpalma.flashcards.core.MIN
+import io.github.lhpalma.flashcards.core.ParsedCard
+import io.github.lhpalma.flashcards.core.addDays
+import io.github.lhpalma.flashcards.core.groupPath
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class RepositoryTest {
+    private lateinit var db: AppDatabase
+    private lateinit var repo: Repository
+    private val dao get() = db.dao()
+
+    @Before fun setUp() {
+        db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        repo = Repository(db)
+    }
+
+    @After fun tearDown() = db.close()
+
+    private fun cards(n: Int, prefix: String = "f") = (1..n).map { ParsedCard("$prefix$it", "v$it", emptyList()) }
+
+    /* ---------- grupos ---------- */
+
+    @Test fun `ensureGroupPath cria o caminho uma vez e reaproveita sem diferenciar maiusculas`() = runBlocking {
+        val a = repo.ensureGroupPath(listOf("Livros", "Psicologia"))
+        val b = repo.ensureGroupPath(listOf("livros", " PSICOLOGIA "))
+        assertEquals(a, b)
+        assertEquals(2, dao.groups().size)
+        assertEquals(listOf("Livros", "Psicologia"), groupPath(dao.groups(), a))
+        assertNull(repo.ensureGroupPath(emptyList()))
+    }
+
+    @Test fun `moveGroup recusa mover para dentro de si mesmo ou de um descendente`() = runBlocking {
+        val top = repo.createGroup("A")
+        val child = repo.createGroup("B", top)
+        for (target in listOf(top, child)) {
+            try {
+                repo.moveGroup(top, target)
+                fail("deveria recusar")
+            } catch (e: IllegalArgumentException) {
+                // esperado
+            }
+        }
+        assertNull(dao.group(top)!!.parentId)
+    }
+
+    @Test fun `deleteGroup sobe decks e subgrupos para o grupo-pai`() = runBlocking {
+        val top = repo.createGroup("Top")
+        val mid = repo.createGroup("Mid", top)
+        val sub = repo.createGroup("Sub", mid)
+        val deck = repo.createDeck("D", mid)
+        repo.deleteGroup(mid)
+        assertEquals(top, dao.group(sub)!!.parentId)
+        assertEquals(top, dao.deck(deck)!!.groupId)
+        assertEquals(2, dao.groups().size)
+        repo.deleteGroup(top)
+        assertNull(dao.deck(deck)!!.groupId)
+        assertNull(dao.group(sub)!!.parentId)
+    }
+
+    /* ---------- importação ---------- */
+
+    @Test fun `importDeck cria grupos, deck e fichas juntos e pula frentes repetidas`() = runBlocking {
+        val r = repo.importDeck(listOf("Livros", "Psicologia", "Meu Livro"), cards(3) + ParsedCard("f1", "outra", emptyList()))
+        assertEquals(3, r.added)
+        assertEquals(listOf("Livros", "Psicologia"), groupPath(dao.groups(), r.groupId))
+        assertEquals("Meu Livro", dao.deck(r.deckId)!!.name)
+        assertEquals(1, repo.addCards(r.deckId, cards(4)))
+        val solo = repo.importDeck(listOf("Solto"), cards(1))
+        assertNull(solo.groupId)
+    }
+
+    @Test fun `importDeck exige um nome`() = runBlocking {
+        try {
+            repo.importDeck(emptyList(), cards(1))
+            fail("deveria recusar")
+        } catch (e: IllegalArgumentException) {
+            assertEquals(0, dao.decks().size)
+        }
+    }
+
+    /* ---------- fila e contagens ---------- */
+
+    @Test fun `o limite de fichas novas vale por deck e desconta as ja iniciadas hoje`() = runBlocking {
+        repo.saveSettings(Settings(newPerDay = 2))
+        val a = repo.importDeck(listOf("A"), cards(5, "a")).deckId
+        val b = repo.importDeck(listOf("B"), cards(5, "b")).deckId
+        val now = System.currentTimeMillis()
+        assertEquals(4, repo.buildQueue(null, now).size)
+        assertEquals(2, repo.buildQueue(listOf(a), now).size)
+
+        val first = repo.buildQueue(listOf(b), now).first()
+        repo.gradeCard(first.id, 3, now)
+        assertEquals(1, repo.buildQueue(listOf(b), now).size)
+        assertEquals(1, repo.newStudiedToday(now, b))
+
+        val counts = repo.observeCounts(flowOf(now)).first()
+        assertEquals(2, counts.getValue(a).fresh)
+        assertEquals(1, counts.getValue(b).fresh)
+        assertEquals(5, counts.getValue(b).total)
+    }
+
+    @Test fun `contagens separam as fichas em espera e guardam a primeira a voltar`() = runBlocking {
+        val deck = repo.importDeck(listOf("D"), cards(3)).deckId
+        val now = System.currentTimeMillis()
+        val (c1, c2, c3) = dao.cardsOfDeck(deck)
+        repo.gradeCard(c1.id, 1, now) // volta em 1 min
+        repo.gradeCard(c2.id, 2, now) // volta em 6 min
+        dao.updateCard(c3.copy(state = CardState.LEARNING, due = now - 1)) // já venceu
+        val c = repo.observeCounts(flowOf(now)).first().getValue(deck)
+        assertEquals(1, c.learning)
+        assertEquals(2, c.waiting)
+        assertEquals(now + MIN, c.nextDue)
+        assertEquals(1, c.todo)
+    }
+
+    @Test fun `revisoes vencem pelo dia`() = runBlocking {
+        val deck = repo.importDeck(listOf("D"), cards(2)).deckId
+        val now = System.currentTimeMillis()
+        val (c1, c2) = dao.cardsOfDeck(deck)
+        dao.updateCard(c1.copy(state = CardState.REVIEW, interval = 3, due = addDays(now, 0)))
+        dao.updateCard(c2.copy(state = CardState.REVIEW, interval = 3, due = addDays(now, 1)))
+        assertEquals(1, repo.observeCounts(flowOf(now)).first().getValue(deck).review)
+    }
+
+    /* ---------- modo de aprendizado ---------- */
+
+    @Test fun `rigoroso grava o passo no banco e o segundo Bom gradua`() = runBlocking {
+        repo.saveSettings(Settings(learningMode = LearningMode.STRICT))
+        val deck = repo.importDeck(listOf("D"), cards(1)).deckId
+        val card = dao.cardsOfDeck(deck).first()
+        val now = System.currentTimeMillis()
+        val once = repo.gradeCard(card.id, 3, now)
+        assertEquals(CardState.LEARNING, once.state)
+        assertEquals(1, dao.card(card.id)!!.step)
+        assertEquals(CardState.REVIEW, repo.gradeCard(card.id, 3, now + 10 * MIN).state)
+    }
+
+    @Test fun `configuracoes antigas, sem o campo, usam o modo rapido`() = runBlocking {
+        dao.putMeta(MetaRow("settings", """{"newPerDay":7,"dailyGoal":30,"theme":"sage"}"""))
+        val s = repo.settings()
+        assertEquals(LearningMode.FAST, s.learningMode)
+        assertEquals(7, s.newPerDay)
+        assertEquals(ThemeId.SAGE, s.theme)
+    }
+
+    /* ---------- lembrete de backup ---------- */
+
+    @Test fun `estado do lembrete de backup`() = runBlocking {
+        assertEquals(BackupState(), repo.backupState())
+        val t = 1_800_000_000_000L
+        repo.markBackup(t)
+        repo.snoozeBackup(t)
+        assertEquals(BackupState(lastAt = t, snoozeUntil = t + 3 * DAY_MS), repo.backupState())
+        repo.markBackup(t + 1)
+        assertNull(repo.backupState().snoozeUntil)
+
+        dao.insertReviews(listOf(ReviewLog(cardId = 1, deckId = 1, ts = t - 10, grade = 3, wasNew = true), ReviewLog(cardId = 1, deckId = 1, ts = t + 10, grade = 3, wasNew = false)))
+        val facts = repo.backupFacts(repo.backupState())
+        assertEquals(t - 10, facts.firstReviewAt)
+        assertEquals(1, facts.reviewsSinceLast)
+    }
+
+    /* ---------- backup ---------- */
+
+    @Test fun `exporta e restaura com grupos, fichas, revisoes e configuracoes`() = runBlocking {
+        repo.saveSettings(Settings(newPerDay = 15, theme = ThemeId.WINE, learningMode = LearningMode.STRICT))
+        val r = repo.importDeck(listOf("G", "Deck"), cards(3))
+        val card = dao.cardsOfDeck(r.deckId).first()
+        repo.gradeCard(card.id, 3, System.currentTimeMillis())
+        val text = repo.encodeBackup(repo.exportBackup())
+
+        repo.deleteDeck(r.deckId)
+        repo.saveSettings(Settings())
+        repo.importBackup(repo.decodeBackup(text))
+
+        assertEquals(1, dao.groups().size)
+        assertEquals(r.groupId, dao.deck(r.deckId)!!.groupId)
+        assertEquals(3, dao.cardsOfDeck(r.deckId).size)
+        assertEquals(1, dao.allReviews().size)
+        assertEquals(Settings(newPerDay = 15, theme = ThemeId.WINE, learningMode = LearningMode.STRICT), repo.settings())
+    }
+
+    @Test fun `le um backup feito pelo app web (versao 1, sem grupos nem step)`() = runBlocking {
+        val web = """
+            {"version":1,"exportedAt":1780000000000,
+             "decks":[{"id":3,"name":"Inglês","createdAt":1}],
+             "cards":[{"id":10,"deckId":3,"front":"dog","back":"cão","tags":["animais"],"createdAt":1,
+                       "state":"review","ease":2.35,"interval":12,"reps":4,"lapses":1,"due":1780000000000}],
+             "reviews":[{"id":1,"cardId":10,"deckId":3,"ts":1779990000000,"grade":3,"wasNew":false}],
+             "settings":{"newPerDay":10,"dailyGoal":20,"theme":"blue"}}
+        """.trimIndent()
+        repo.importBackup(repo.decodeBackup(web))
+        val card = dao.card(10)!!
+        assertEquals(CardState.REVIEW, card.state)
+        assertEquals(listOf("animais"), card.tags)
+        assertEquals(0, card.step)
+        assertEquals(ThemeId.BLUE, repo.settings().theme)
+        assertEquals(LearningMode.FAST, repo.settings().learningMode)
+        assertNull(dao.deck(3)!!.groupId)
+    }
+
+    @Test fun `o backup gerado aqui tem o formato que o app web espera`() = runBlocking {
+        val deck = repo.createDeck("D")
+        repo.saveCard(deck, null, "f", "v", listOf("t"))
+        val text = repo.encodeBackup(repo.exportBackup())
+        assertTrue(text.contains("\"version\":2"))
+        assertTrue(text.contains("\"state\":\"new\""))
+        assertTrue(text.contains("\"theme\":\"amber\""))
+        assertTrue(text.contains("\"learningMode\":\"fast\""))
+        assertTrue("deck sem grupo não grava groupId", !text.contains("groupId"))
+    }
+
+    @Test fun `recusa arquivo que nao e backup e nao mexe em nada`() = runBlocking {
+        repo.createDeck("Fica")
+        for (bad in listOf("{}", "não é json", """{"version":9,"exportedAt":1,"decks":[],"cards":[]}""")) {
+            try {
+                repo.decodeBackup(bad)
+                fail("deveria recusar: $bad")
+            } catch (e: InvalidBackupException) {
+                assertEquals("Arquivo de backup inválido.", e.message)
+            }
+        }
+        assertEquals(1, dao.decks().size)
+    }
+}

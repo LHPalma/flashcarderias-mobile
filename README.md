@@ -1,0 +1,40 @@
+# Flashcards para Android
+
+App de flashcards com repetição espaçada, vários decks e progresso salvo no aparelho, com visual de LCD de matriz de pontos e quatro temas (âmbar é o padrão). É a versão nativa em Kotlin, com Jetpack Compose e Room, do app web [flashcarderias](https://github.com/LHPalma/flashcarderias). As telas, o visual e a lógica de estudo são os mesmos, e os backups em JSON servem nas duas versões.
+
+## Instalar sem compilar
+
+A cada push, o GitHub Actions (workflow **App Android**) roda os testes e gera o APK. Abra a execução em *Actions* e baixe o artefato `flashcards-apk`. No celular, permita instalar apps de fora da Play Store e abra o `app-debug.apk`.
+
+## Passar os dados do app web para o Android
+
+No app web: Ajustes → **Exportar**. Mande o `.json` para o celular e, no app Android: Ajustes → **Restaurar**. O caminho inverso também funciona.
+
+## Comandos
+
+Precisa do JDK 17+ e do Android SDK (o Android Studio já traz os dois). Sem o Android Studio, aponte o SDK com `ANDROID_HOME` ou com um `local.properties` (`sdk.dir=...`).
+
+```bash
+./gradlew testDebugUnitTest   # testes: lógica, banco (Robolectric) e capturas de tela
+./gradlew assembleDebug       # APK em app/build/outputs/apk/debug/
+./gradlew installDebug        # instala num celular conectado por USB (depuração USB ligada)
+```
+
+O teste `ScreenshotTest` percorre o app com dados de exemplo e salva uma imagem de cada tela em `app/build/screenshots/`. No CI elas ficam no artefato `capturas-de-tela`.
+
+## Como funciona
+
+- **Repetição espaçada** (`core/Srs.kt`): inspirada no SM-2/Anki. Quatro respostas (Errei, Difícil, Bom, Fácil); cada botão mostra o prazo da próxima revisão, e os prazos sempre crescem nessa ordem. Uma ficha errada (1 min) ou difícil (6 min) só volta quando o prazo passa: se só sobrarem essas, a sessão mostra uma contagem regressiva, com "Estudar agora" e "Terminar por hoje" (`core/Session.kt`). Em Ajustes há dois modos para a ficha nova: **rápido** (um Bom já manda para 1 dia) e **rigoroso** (dois passos, 1 min e 10 min, como no Anki).
+- **Grupos de decks** (`core/Groups.kt`): grupos aninhados na tela inicial. Dá para estudar um grupo inteiro, fechar grupos, mover decks e grupos, e apagar um grupo sem perder nada (o conteúdo sobe para o grupo de cima).
+- **Anki** (`core/Anki.kt`): importa e exporta `.txt` com campos separados por tab. Um `#deck:Livros::Psicologia::Meu Livro` cria os grupos e põe o deck dentro.
+- **Progresso** (`core/Stats.kt`): mapa de calor de 22 semanas, sequência de dias e métricas.
+- **Dados** (`data/`): banco Room no armazenamento interno do app, que o Android não apaga para liberar espaço. O backup automático do Android (conta Google) também leva o banco. Há ainda backup e restauração em JSON nos Ajustes, e um lembrete discreto quando faz tempo que você não faz backup (`core/BackupReminder.kt`).
+- **Extras nativos:** vibração leve ao responder e atalhos de teclado físico no estudo (espaço ou Enter vira a ficha, 1 a 4 respondem).
+
+## Organização
+
+- `core/`: lógica pura, sem Android, com testes em `src/test/.../core`.
+- `data/`: entidades e consultas do Room (`Entities.kt`, `Dao.kt`) e o `Repository.kt`. As entidades também são o formato do backup em JSON, com os mesmos nomes de campo do app web.
+- `ui/`: tema LCD (`theme/`), peças repetidas (`components/`: teclas, painéis, números de LCD, janelas) e as telas (`screens/`), cada uma com seu ViewModel.
+
+As fontes (VT323, Share Tech Mono e Doto) estão em `app/src/main/res/font/`, sob a licença SIL Open Font License (`fonts-OFL.txt`).

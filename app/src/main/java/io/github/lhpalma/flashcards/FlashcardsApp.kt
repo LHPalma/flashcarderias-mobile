@@ -1,0 +1,89 @@
+package io.github.lhpalma.flashcards
+
+import android.app.Application
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import io.github.lhpalma.flashcards.data.AppDatabase
+import io.github.lhpalma.flashcards.data.Repository
+import io.github.lhpalma.flashcards.data.ThemeId
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withContext
+
+class FlashcardsApp : Application() {
+    val db: AppDatabase by lazy { AppDatabase.open(this) }
+    val repo: Repository by lazy { Repository(db) }
+    val prefs: AppPrefs by lazy { AppPrefs(this) }
+    val files: Files by lazy { Files(this) }
+}
+
+/** Preferências deste aparelho que não entram no backup. */
+class AppPrefs(context: Context) {
+    private val sp = context.getSharedPreferences("fc", Context.MODE_PRIVATE)
+
+    private val _collapsed = MutableStateFlow(
+        sp.getStringSet(KEY_COLLAPSED, emptySet()).orEmpty().mapNotNull { it.toLongOrNull() }.toSet(),
+    )
+
+    /** Quais grupos estão fechados na tela inicial. Por padrão, tudo aberto. */
+    val collapsed: StateFlow<Set<Long>> = _collapsed.asStateFlow()
+
+    fun toggleCollapsed(id: Long) {
+        val next = _collapsed.value.toMutableSet().apply { if (!remove(id)) add(id) }
+        _collapsed.value = next
+        sp.edit().putStringSet(KEY_COLLAPSED, next.map { it.toString() }.toSet()).apply()
+    }
+
+    /**
+     * Cópia do tema escolhido, para a primeira tela já abrir com a cor certa (o tema "de verdade" fica nas
+     * configurações, no banco, e entra no backup).
+     */
+    var theme: ThemeId
+        get() = runCatching { ThemeId.valueOf(sp.getString(KEY_THEME, null) ?: "") }.getOrDefault(ThemeId.AMBER)
+        set(value) = sp.edit().putString(KEY_THEME, value.name).apply()
+
+    private companion object {
+        const val KEY_COLLAPSED = "collapsed"
+        const val KEY_THEME = "theme"
+    }
+}
+
+/** Leitura e escrita de arquivos escolhidos pelo usuário (seletor de arquivos do Android). */
+class Files(private val context: Context) {
+    suspend fun readText(uri: Uri): String = withContext(Dispatchers.IO) {
+        context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+            ?: throw IllegalStateException("Não consegui abrir o arquivo.")
+    }
+
+    suspend fun writeText(uri: Uri, text: String) = withContext(Dispatchers.IO) {
+        context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+            ?: throw IllegalStateException("Não consegui salvar o arquivo.")
+    }
+
+    fun displayName(uri: Uri): String =
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "arquivo"
+
+    /** Tamanho do banco de dados no aparelho (com o diário de escrita). */
+    fun databaseBytes(): Long {
+        val main = context.getDatabasePath(AppDatabase.NAME)
+        return listOf(main, java.io.File(main.path + "-wal"), java.io.File(main.path + "-shm")).sumOf { if (it.exists()) it.length() else 0L }
+    }
+}
+
+/** Hora atual, emitida a cada [periodMs]. Serve para refazer contagens que dependem do relógio. */
+fun clock(periodMs: Long): Flow<Long> = flow {
+    while (true) {
+        emit(System.currentTimeMillis())
+        delay(periodMs)
+    }
+}

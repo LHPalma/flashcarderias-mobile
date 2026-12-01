@@ -1,0 +1,117 @@
+package io.github.lhpalma.flashcards.data
+
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.PrimaryKey
+import io.github.lhpalma.flashcards.core.CardState
+import io.github.lhpalma.flashcards.core.LearningMode
+import io.github.lhpalma.flashcards.core.Scheduled
+import io.github.lhpalma.flashcards.core.Srs
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+// As classes abaixo são, ao mesmo tempo, tabelas do Room e o formato do backup em JSON.
+// Os nomes dos campos são os mesmos do app web, então um backup feito lá abre aqui e vice-versa.
+
+@Serializable
+@Entity(tableName = "decks", indices = [Index("groupId")])
+data class Deck(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val createdAt: Long,
+    val groupId: Long? = null, // sem grupo = fica solto na tela inicial
+)
+
+/** Grupo de decks. Pode ficar dentro de outro grupo ([parentId]). */
+@Serializable
+@Entity(tableName = "deck_groups")
+data class Group(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val parentId: Long? = null,
+    val createdAt: Long,
+)
+
+@Serializable
+@Entity(
+    tableName = "cards",
+    indices = [Index("deckId"), Index("due"), Index(value = ["deckId", "state"])],
+)
+data class Card(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val deckId: Long,
+    val front: String,
+    val back: String,
+    val tags: List<String> = emptyList(),
+    val createdAt: Long,
+    override val state: CardState,
+    val ease: Double,
+    val interval: Int,
+    val reps: Int,
+    val lapses: Int,
+    override val due: Long,
+    val step: Int = 0,
+) : Scheduled {
+    val srs: Srs get() = Srs(state, ease, interval, reps, lapses, due, step)
+
+    fun withSrs(s: Srs): Card =
+        copy(state = s.state, ease = s.ease, interval = s.interval, reps = s.reps, lapses = s.lapses, due = s.due, step = s.step)
+
+    companion object {
+        fun create(deckId: Long, front: String, back: String, tags: List<String>, srs: Srs, now: Long): Card =
+            Card(
+                deckId = deckId, front = front, back = back, tags = tags, createdAt = now,
+                state = srs.state, ease = srs.ease, interval = srs.interval, reps = srs.reps,
+                lapses = srs.lapses, due = srs.due, step = srs.step,
+            )
+    }
+}
+
+@Serializable
+@Entity(tableName = "reviews", indices = [Index("deckId"), Index("ts"), Index("cardId")])
+data class ReviewLog(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val cardId: Long,
+    val deckId: Long,
+    val ts: Long,
+    val grade: Int,
+    val wasNew: Boolean,
+)
+
+/** Chave/valor (configurações, estado do backup), com o valor em JSON. */
+@Entity(tableName = "meta")
+data class MetaRow(@PrimaryKey val key: String, val value: String)
+
+@Serializable
+enum class ThemeId {
+    @SerialName("amber") AMBER,
+    @SerialName("sage") SAGE,
+    @SerialName("blue") BLUE,
+    @SerialName("wine") WINE,
+}
+
+@Serializable
+data class Settings(
+    val newPerDay: Int = 10, // fichas novas por dia, por deck
+    val dailyGoal: Int = 20, // meta de revisões por dia
+    val theme: ThemeId = ThemeId.AMBER,
+    val learningMode: LearningMode = LearningMode.FAST, // como uma ficha nova aprende
+)
+
+@Serializable
+data class BackupState(
+    val lastAt: Long? = null, // quando foi o último backup
+    val snoozeUntil: Long? = null, // "Depois": não avisar antes disso
+)
+
+/** Arquivo de backup. Versão 2 = com grupos de decks; backups da versão 1 continuam sendo aceitos. */
+@Serializable
+data class Backup(
+    val version: Int,
+    val exportedAt: Long,
+    val groups: List<Group>? = null,
+    val decks: List<Deck>,
+    val cards: List<Card>,
+    val reviews: List<ReviewLog> = emptyList(),
+    val settings: Settings = Settings(),
+)
