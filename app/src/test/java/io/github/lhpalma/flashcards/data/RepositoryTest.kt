@@ -129,6 +129,27 @@ class RepositoryTest {
         assertEquals(listOf("a1", "b1", "a2", "b2", "a3", "b3"), queue.map { it.front })
     }
 
+    @Test fun `estudo por tag, so as erradas hoje e revisao rapida`() = runBlocking {
+        val deck = repo.importDeck(
+            listOf("D"),
+            listOf(ParsedCard("a", "1", listOf("verbos")), ParsedCard("b", "2", listOf("verbos")), ParsedCard("c", "3", listOf("nomes"))),
+        ).deckId
+        val now = System.currentTimeMillis()
+        assertEquals(listOf("a", "b"), repo.buildQueue(listOf(deck), now, "verbos").map { it.front })
+        assertEquals(listOf("c"), repo.buildQueue(listOf(deck), now, "nomes").map { it.front })
+
+        val (a, b, c) = dao.cardsOfDeck(deck).sortedBy { it.id }
+        repo.gradeCard(a.id, 1, now)
+        repo.gradeCard(c.id, 1, now)
+        repo.gradeCard(b.id, 3, now)
+        assertEquals(listOf("a", "c"), repo.missedToday(listOf(deck), now).map { it.front })
+        assertEquals(listOf("a"), repo.missedToday(listOf(deck), now, "verbos").map { it.front })
+
+        // A revisão rápida traz todas, inclusive as que não vencem hoje.
+        assertEquals(listOf("a", "b", "c"), repo.cramCards(listOf(deck)).map { it.front })
+        assertEquals(listOf("c"), repo.cramCards(null, "nomes").map { it.front })
+    }
+
     @Test fun `contagens separam as fichas em espera e guardam a primeira a voltar`() = runBlocking {
         val deck = repo.importDeck(listOf("D"), cards(3)).deckId
         val now = System.currentTimeMillis()

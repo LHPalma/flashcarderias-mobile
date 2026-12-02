@@ -86,3 +86,18 @@ class LeechTest {
         assertEquals(listOf(false, false, true, true), listOf(0, 5, 6, 12).map(::isLeech))
     }
 }
+
+class PracticeTest {
+    @Test fun `no treino Errei vai para o fim da fila e acerto sai`() {
+        assertEquals(listOf(2L, 3L, 1L), practiceStep(listOf(1, 2, 3), 1, correct = false))
+        assertEquals(listOf(2L, 3L), practiceStep(listOf(1, 2, 3), 1, correct = true))
+    }
+
+    @Test fun `modo da rota`() {
+        assertEquals(StudyMode.CRAM, StudyMode.fromRoute("cram"))
+        assertEquals(StudyMode.DUE, StudyMode.fromRoute(null))
+        assertEquals(StudyMode.DUE, StudyMode.fromRoute("???"))
+        assertEquals(false, StudyMode.DUE.practice)
+        assertEquals(true, StudyMode.MISSED.practice)
+    }
+}

@@ -61,8 +61,17 @@ internal fun AppNav() {
                 study = { nav.navigate("study/$it") },
             )
         }
-        composable("study/{scope}", arguments = listOf(navArgument("scope") { type = NavType.StringType })) { entry ->
-            StudyScreen(scope = entry.arguments?.getString("scope") ?: "all", onLeave = back)
+        // "study/5", ou com estudo personalizado: "study/5?mode=cram&tag=verbos".
+        composable(
+            "study/{scope}?mode={mode}&tag={tag}",
+            arguments = listOf(
+                navArgument("scope") { type = NavType.StringType },
+                navArgument("mode") { type = NavType.StringType; nullable = true; defaultValue = null },
+                navArgument("tag") { type = NavType.StringType; nullable = true; defaultValue = null },
+            ),
+        ) { entry ->
+            val args = entry.arguments
+            StudyScreen(scope = args?.getString("scope") ?: "all", mode = args?.getString("mode"), tag = args?.getString("tag"), onLeave = back)
         }
         composable("progress") { ProgressScreen(onBack = back) }
         composable("settings") { SettingsScreen(onBack = back) }

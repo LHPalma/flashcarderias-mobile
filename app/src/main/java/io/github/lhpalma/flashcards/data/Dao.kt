@@ -157,6 +157,9 @@ interface FlashDao {
     @Query("SELECT deckId, COUNT(*) AS n FROM reviews WHERE ts >= :since AND wasNew = 1 GROUP BY deckId")
     suspend fun newStarted(since: Long): List<DeckTally>
 
+    @Query("SELECT DISTINCT cardId FROM reviews WHERE ts >= :since AND grade = 1")
+    suspend fun missedSince(since: Long): List<Long>
+
     @Query("SELECT MIN(ts) FROM reviews")
     suspend fun firstReviewTs(): Long?
 

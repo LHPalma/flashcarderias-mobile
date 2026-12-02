@@ -207,9 +207,10 @@ class Repository(private val db: AppDatabase) {
      * [deckIds] limita a esses decks (um deck, um grupo inteiro); nulo = todos.
      * O limite de fichas novas por dia vale para cada deck, igual ao que a tela inicial mostra.
      * Com mais de um deck, revisões e novas vêm intercaladas entre os decks (um de cada, em rodízio).
+     * Com [tag], só as fichas que têm essa tag.
      */
-    suspend fun buildQueue(deckIds: List<Long>?, now: Long): List<Card> {
-        val all = deckIds?.flatMap { dao.cardsOfDeck(it) } ?: dao.allCards()
+    suspend fun buildQueue(deckIds: List<Long>?, now: Long, tag: String? = null): List<Card> {
+        val all = scopeCards(deckIds, tag)
         val settings = settings()
         val learning = all.filter { it.state == CardState.LEARNING && isDue(it, now) }.sortedBy { it.due }
         val reviews = all.filter { it.state == CardState.REVIEW && isDue(it, now) }.sortedBy { it.due }
@@ -221,6 +222,22 @@ class Repository(private val db: AppDatabase) {
             .values.flatten()
         return learning + interleaveBy(reviews) { it.deckId } + interleaveBy(fresh) { it.deckId }
     }
+
+    /** Fichas dos decks escolhidos (nulo = todos), opcionalmente só as que têm [tag]. */
+    private suspend fun scopeCards(deckIds: List<Long>?, tag: String?): List<Card> {
+        val all = deckIds?.flatMap { dao.cardsOfDeck(it) } ?: dao.allCards()
+        return if (tag == null) all else all.filter { tag in it.tags }
+    }
+
+    /** Fichas que você errou hoje (para o treino "só as que errei"), na ordem em que foram criadas. */
+    suspend fun missedToday(deckIds: List<Long>?, now: Long, tag: String? = null): List<Card> {
+        val missed = dao.missedSince(startOfDay(now)).toHashSet()
+        return scopeCards(deckIds, tag).filter { it.id in missed }.sortedBy { it.id }
+    }
+
+    /** Todas as fichas do escopo (para a revisão rápida), na ordem em que foram criadas. */
+    suspend fun cramCards(deckIds: List<Long>?, tag: String? = null): List<Card> =
+        scopeCards(deckIds, tag).sortedBy { it.id }
 
     /** Registra a resposta, atualiza o agendamento e devolve o cartão atualizado. */
     suspend fun gradeCard(cardId: Long, grade: Grade, now: Long): Card {

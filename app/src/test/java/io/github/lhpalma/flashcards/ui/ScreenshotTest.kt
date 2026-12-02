@@ -163,6 +163,23 @@ class ScreenshotTest {
         rule.onNodeWithContentDescription("Abrir deck Inglês").performClick()
         waitText("DISTRIBUIÇÃO POR ESTÁGIO")
         shot("05-deck")
+        // Estudo personalizado: revisão rápida de uma tag. É treino, então o agendamento não pode mudar.
+        val before = runBlocking { app.db.dao().allCards().associate { it.id to it.due } }
+        rule.onNodeWithText("ESTUDO PERSONALIZADO").performClick()
+        waitText("REVISÃO RÁPIDA")
+        shot("05b-custom-study")
+        rule.onNodeWithText("▶ REVISÃO RÁPIDA").performClick()
+        waitText("TOQUE PARA VER A RESPOSTA")
+        rule.onNodeWithText("▶ MOSTRAR RESPOSTA").performClick()
+        rule.mainClock.advanceTimeBy(800)
+        waitText("QUÃO BEM VOCÊ LEMBROU")
+        shot("05c-cram-back")
+        rule.onNodeWithContentDescription("Acertei").performClick()
+        rule.mainClock.advanceTimeBy(800)
+        rule.onNodeWithContentDescription("Sair do estudo").performClick()
+        waitText("DISTRIBUIÇÃO POR ESTÁGIO")
+        check(runBlocking { app.db.dao().allCards().associate { it.id to it.due } } == before) { "a revisão rápida mudou o agendamento" }
+
         rule.onNodeWithText("THE BREAD").performClick()
         waitText("EDITAR FICHA")
         shot("06-card-editor")

@@ -49,6 +49,8 @@ import io.github.lhpalma.flashcards.core.ParsedCard
 import io.github.lhpalma.flashcards.core.endOfDay
 import io.github.lhpalma.flashcards.core.formatDue
 import io.github.lhpalma.flashcards.core.LEECH_LAPSES
+import io.github.lhpalma.flashcards.core.StudyMode
+import io.github.lhpalma.flashcards.core.naturalCompare
 import io.github.lhpalma.flashcards.core.groupPath
 import io.github.lhpalma.flashcards.core.isLeech
 import io.github.lhpalma.flashcards.core.parseAnki
@@ -64,6 +66,7 @@ import io.github.lhpalma.flashcards.ui.components.Chip
 import io.github.lhpalma.flashcards.ui.components.ConfirmDialog
 import io.github.lhpalma.flashcards.ui.components.DialogTitle
 import io.github.lhpalma.flashcards.ui.components.EmptyText
+import io.github.lhpalma.flashcards.ui.components.FieldLabel
 import io.github.lhpalma.flashcards.ui.components.GroupSelect
 import io.github.lhpalma.flashcards.ui.components.Hint
 import io.github.lhpalma.flashcards.ui.components.IconKey
@@ -162,6 +165,7 @@ fun DeckScreen(deckId: Long, onBack: () -> Unit, study: (String) -> Unit) {
     var editing by remember { mutableStateOf<Card?>(null) }
     var editorOpen by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
+    var customStudy by remember { mutableStateOf(false) }
 
     val deck = ui.deck
     if (!ui.loaded || deck == null) {
@@ -238,6 +242,11 @@ fun DeckScreen(deckId: Long, onBack: () -> Unit, study: (String) -> Unit) {
                     Key("[+] Nova ficha", { editing = null; editorOpen = true }, Modifier.weight(1f), KeyVariant.OUTLINE)
                 }
             }
+            if (all.isNotEmpty()) {
+                item(key = "custom") {
+                    Key("Estudo personalizado", { customStudy = true }, Modifier.fillMaxWidth(), KeyVariant.OUTLINE)
+                }
+            }
             if (leeches > 0) {
                 item(key = "leeches") {
                     OutlineBox(gap = 10.dp) {
@@ -288,6 +297,16 @@ fun DeckScreen(deckId: Long, onBack: () -> Unit, study: (String) -> Unit) {
             onSave = { f, b, t, e -> vm.saveCard(editing, f, b, t, e) },
             onDelete = { editing?.let { vm.deleteCard(it.id) } },
             onClose = { editorOpen = false },
+        )
+    }
+    if (customStudy) {
+        CustomStudyDialog(
+            tags = remember(all) { all.flatMap { it.tags }.distinct().sortedWith { a, b -> naturalCompare(a, b) } },
+            onStart = { mode, t ->
+                customStudy = false
+                study("$deckId?mode=${mode.route}" + (t?.let { "&tag=${Uri.encode(it)}" } ?: ""))
+            },
+            onClose = { customStudy = false },
         )
     }
     if (menu) {
@@ -370,6 +389,41 @@ private fun CardEditor(card: Card?, onSave: (String, String, List<String>, Strin
             "Excluir ficha", "Excluir esta ficha? Não dá para desfazer.", "Excluir",
             onConfirm = { onDelete(); onClose() }, onDismiss = { confirm = false },
         )
+    }
+}
+
+/** Escolha de um assunto (tag) e do tipo de sessão: as de hoje, só as erradas hoje ou revisão rápida. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CustomStudyDialog(tags: List<String>, onStart: (StudyMode, String?) -> Unit, onClose: () -> Unit) {
+    var tag by remember { mutableStateOf<String?>(null) }
+    LcdDialog(onClose) {
+        DialogTitle("Estudo personalizado")
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            FieldLabel("Assunto")
+            if (tags.isEmpty()) {
+                Hint("Este deck não tem tags: a sessão usa todas as fichas.")
+            } else {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Chip("Todas", tag == null) { tag = null }
+                    for (t in tags) Chip(t, tag == t) { tag = t }
+                }
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Key("▶ Fichas de hoje", { onStart(StudyMode.DUE, tag) }, Modifier.fillMaxWidth())
+            Hint("As revisões e as novas de hoje, como no estudo normal, só do assunto escolhido.")
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Key("▶ Só as que errei hoje", { onStart(StudyMode.MISSED, tag) }, Modifier.fillMaxWidth())
+            Hint("Repassa as fichas que você errou hoje.")
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Key("▶ Revisão rápida", { onStart(StudyMode.CRAM, tag) }, Modifier.fillMaxWidth())
+            Hint("Passa por todas as fichas do assunto, por exemplo antes de uma prova.")
+        }
+        Hint("\"Só as que errei\" e \"Revisão rápida\" são treino: as respostas não mudam o agendamento nem entram no histórico.")
+        Key("Cancelar", onClose, Modifier.fillMaxWidth(), KeyVariant.OUTLINE)
     }
 }
 

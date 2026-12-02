@@ -25,3 +25,27 @@ fun <T> interleaveBy(items: List<T>, deckOf: (T) -> Long): List<T> =
 const val LEECH_LAPSES = 6
 
 fun isLeech(lapses: Int): Boolean = lapses >= LEECH_LAPSES
+
+/** Tipo de sessão de estudo. As de treino não mudam o agendamento nem entram no histórico. */
+enum class StudyMode(val route: String, val label: String) {
+    /** As fichas de hoje, com agendamento normal. */
+    DUE("due", "Estudando"),
+
+    /** Só as fichas que você errou hoje, para repassar. */
+    MISSED("missed", "Erradas hoje"),
+
+    /** Todas as fichas (por exemplo, antes de uma prova). */
+    CRAM("cram", "Revisão rápida");
+
+    val practice: Boolean get() = this != DUE
+
+    companion object {
+        fun fromRoute(s: String?): StudyMode = entries.find { it.route == s } ?: DUE
+    }
+}
+
+/** No treino, "Errei" manda a ficha para o fim da fila; um acerto a tira da fila. */
+fun practiceStep(queue: List<Long>, id: Long, correct: Boolean): List<Long> {
+    val rest = queue.filter { it != id }
+    return if (correct) rest else rest + id
+}
