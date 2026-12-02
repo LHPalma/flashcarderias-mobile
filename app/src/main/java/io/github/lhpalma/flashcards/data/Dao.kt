@@ -143,6 +143,44 @@ interface FlashDao {
     )
     fun observeDeckCounts(now: Long, endOfDay: Long): Flow<List<DeckCountRow>>
 
+    /* ---------- notas ---------- */
+
+    @Insert
+    suspend fun insertNote(note: Note): Long
+
+    @Insert
+    suspend fun insertNotes(notes: List<Note>)
+
+    @Update
+    suspend fun updateNote(note: Note)
+
+    @Query("SELECT * FROM notes WHERE id = :id")
+    suspend fun note(id: Long): Note?
+
+    @Query("SELECT * FROM notes WHERE deckId = :deckId")
+    fun observeNotesOfDeck(deckId: Long): Flow<List<Note>>
+
+    @Query("SELECT * FROM notes")
+    suspend fun allNotes(): List<Note>
+
+    @Query("SELECT front FROM notes WHERE deckId = :deckId")
+    suspend fun noteFrontsOfDeck(deckId: Long): List<String>
+
+    @Query("SELECT * FROM cards WHERE noteId = :noteId")
+    suspend fun cardsOfNote(noteId: Long): List<Card>
+
+    @Query("DELETE FROM cards WHERE noteId = :noteId")
+    suspend fun deleteCardsOfNote(noteId: Long)
+
+    @Query("DELETE FROM notes WHERE id = :id")
+    suspend fun deleteNote(id: Long)
+
+    @Query("DELETE FROM notes WHERE deckId = :deckId")
+    suspend fun deleteNotesOfDeck(deckId: Long)
+
+    @Query("DELETE FROM notes")
+    suspend fun clearNotes()
+
     /* ---------- revisões ---------- */
 
     @Insert

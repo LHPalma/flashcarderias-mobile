@@ -69,6 +69,9 @@ import io.github.lhpalma.flashcards.core.MIN
 import io.github.lhpalma.flashcards.core.AnswerCheck
 import io.github.lhpalma.flashcards.core.DiffKind
 import io.github.lhpalma.flashcards.core.Next
+import io.github.lhpalma.flashcards.core.NoteType
+import io.github.lhpalma.flashcards.core.clozeAnswer
+import io.github.lhpalma.flashcards.core.clozeRender
 import io.github.lhpalma.flashcards.core.compareAnswer
 import io.github.lhpalma.flashcards.core.StudyMode
 import io.github.lhpalma.flashcards.core.practiceStep
@@ -79,6 +82,7 @@ import io.github.lhpalma.flashcards.core.pickNext
 import io.github.lhpalma.flashcards.core.previewLabels
 import io.github.lhpalma.flashcards.core.subtreeDeckIds
 import io.github.lhpalma.flashcards.data.Card
+import io.github.lhpalma.flashcards.data.Note
 import io.github.lhpalma.flashcards.ui.components.EmptyText
 import io.github.lhpalma.flashcards.ui.components.IconKey
 import io.github.lhpalma.flashcards.ui.components.Key
@@ -116,6 +120,7 @@ data class StudyUi(
     val tag: String? = null,
     val typeDecks: Set<Long> = emptySet(), // decks em que se digita a resposta
     val typed: String = "", // o que foi digitado para a ficha da vez
+    val notes: Map<Long, Note> = emptyMap(), // notas das fichas (lacunas, invertidas)
 ) {
     /**
      * Qual ficha vem agora: uma ficha que você errou (1 min) ou achou difícil (6 min) só volta quando esse
@@ -185,6 +190,7 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
                     title = title, loading = false, queue = queue.map { c -> c.id }, cards = queue.associateBy { c -> c.id },
                     total = queue.size, now = now, mode = repo.settings().learningMode, studyMode = studyMode, tag = tag,
                     typeDecks = repo.typeAnswerDecks(),
+                    notes = repo.allNotes().associateBy { n -> n.id },
                 )
             }
         }
@@ -341,7 +347,16 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
     val focus = remember { FocusRequester() }
     // Volta o foco para a tela ao virar a ficha (o campo de resposta some), para as teclas 1 a 4 funcionarem.
     LaunchedEffect(ui.flipped) { if (!ui.typing || ui.flipped) runCatching { focus.requestFocus() } }
-    val check = remember(current.id, ui.flipped, ui.typing) { if (ui.typing && ui.flipped) compareAnswer(ui.typed, current.back) else null }
+    val note = current.noteId?.let { ui.notes[it] }
+    val cloze = note?.takeIf { it.type == NoteType.CLOZE }
+    // No cloze, a resposta a digitar é só o trecho escondido.
+    val expected = cloze?.let { clozeAnswer(it.front, current.ord) } ?: current.back
+    val check = remember(current.id, ui.flipped, ui.typing) { if (ui.typing && ui.flipped) compareAnswer(ui.typed, expected) else null }
+    val kind = when {
+        cloze != null -> "Lacuna ${current.ord}"
+        note != null && current.ord == 1 -> "Invertida"
+        else -> null
+    }
 
     val labels = remember(current, ui.flipped, ui.mode) { previewLabels(current.srs, System.currentTimeMillis(), ui.mode) }
     val remaining = ui.queue.mapNotNull { ui.cards[it]?.state }
@@ -432,8 +447,12 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
                                 .clickable(role = Role.Button, onClickLabel = "Mostrar resposta", onClick = vm::flip),
                         ) {
                             CompositionLocalProvider(LocalContentColor provides lcd.pt) {
-                                FaceHeader("Frente", tag, lcd.pm)
-                                CardText(current.front, 38.sp)
+                                FaceHeader(listOfNotNull("Frente", kind).joinToString(" · "), tag, lcd.pm)
+                                if (cloze != null) {
+                                    ClozeText(clozeRender(cloze.front, current.ord, reveal = false), lcd.pt, lcd.panel)
+                                } else {
+                                    CardText(current.front, 38.sp)
+                                }
                                 Text(if (ui.typing) "DIGITE A RESPOSTA ABAIXO █" else "TOQUE PARA VER A RESPOSTA █", style = Type.mono(13.sp, 0.12.em), color = lcd.pm)
                             }
                         }
@@ -446,11 +465,18 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
                                 .semantics { liveRegion = LiveRegionMode.Polite },
                         ) {
                             CompositionLocalProvider(LocalContentColor provides lcd.panel) {
-                                FaceHeader("Verso", tag, lcd.panel)
+                                FaceHeader(listOfNotNull("Verso", kind).joinToString(" · "), tag, lcd.panel)
                                 Column {
-                                    Text("> ${current.front}".up(), style = Type.mono(13.sp, 0.06.em), modifier = Modifier.padding(bottom = 12.dp))
+                                    if (cloze == null) {
+                                        Text("> ${current.front}".up(), style = Type.mono(13.sp, 0.06.em), modifier = Modifier.padding(bottom = 12.dp))
+                                    }
                                     if (check != null) TypedCheck(check, ui.typed.isBlank())
-                                    CardText(current.back, 28.sp)
+                                    if (cloze != null) {
+                                        ClozeText(clozeRender(cloze.front, current.ord, reveal = true), lcd.panel, lcd.back)
+                                        if (cloze.back.isNotBlank()) Text(cloze.back, style = Type.mono(15.sp), modifier = Modifier.padding(bottom = 12.dp))
+                                    } else {
+                                        CardText(current.back, 28.sp)
+                                    }
                                     if (current.explanation.isNotBlank()) Explanation(current.explanation)
                                 }
                                 Text("QUÃO BEM VOCÊ LEMBROU?", style = Type.mono(13.sp, 0.12.em))
@@ -529,6 +555,27 @@ private fun Explanation(text: String) {
         Text("POR QUÊ", style = Type.mono(11.sp, 0.16.em))
         Text(text, style = Type.mono(15.sp))
     }
+}
+
+/**
+ * Texto de lacunas com o trecho da vez destacado (invertido: [markBg] de fundo, [markFg] na letra). O tamanho da
+ * letra diminui em textos longos, que são comuns em lacunas (um parágrafo de livro, por exemplo).
+ */
+@Composable
+private fun ClozeText(parts: List<Pair<String, Boolean>>, markBg: androidx.compose.ui.graphics.Color, markFg: androidx.compose.ui.graphics.Color) {
+    val length = parts.sumOf { it.first.length }
+    val size = when {
+        length > 220 -> 20.sp
+        length > 120 -> 24.sp
+        length > 60 -> 28.sp
+        else -> 34.sp
+    }
+    val text = buildAnnotatedString {
+        for ((t, mark) in parts) {
+            if (mark) withStyle(SpanStyle(background = markBg, color = markFg)) { append(t.up()) } else append(t.up())
+        }
+    }
+    Text(text, style = Type.lcd(size).copy(lineHeight = size * 1.15), modifier = Modifier.padding(vertical = 14.dp))
 }
 
 @Composable

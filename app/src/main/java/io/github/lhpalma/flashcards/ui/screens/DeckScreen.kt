@@ -34,7 +34,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
@@ -45,10 +47,13 @@ import androidx.lifecycle.viewModelScope
 import io.github.lhpalma.flashcards.FlashcardsApp
 import io.github.lhpalma.flashcards.clock
 import io.github.lhpalma.flashcards.core.CardState
-import io.github.lhpalma.flashcards.core.ParsedCard
 import io.github.lhpalma.flashcards.core.endOfDay
 import io.github.lhpalma.flashcards.core.formatDue
 import io.github.lhpalma.flashcards.core.LEECH_LAPSES
+import io.github.lhpalma.flashcards.core.NoteType
+import io.github.lhpalma.flashcards.core.clozeNumbers
+import io.github.lhpalma.flashcards.core.normalizeCloze
+import io.github.lhpalma.flashcards.core.wrapCloze
 import io.github.lhpalma.flashcards.core.StudyMode
 import io.github.lhpalma.flashcards.core.naturalCompare
 import io.github.lhpalma.flashcards.core.groupPath
@@ -62,6 +67,7 @@ import io.github.lhpalma.flashcards.data.Card
 import io.github.lhpalma.flashcards.data.Deck
 import io.github.lhpalma.flashcards.data.DeckCounts
 import io.github.lhpalma.flashcards.data.Group
+import io.github.lhpalma.flashcards.data.Note
 import io.github.lhpalma.flashcards.ui.components.Chip
 import io.github.lhpalma.flashcards.ui.components.Choice
 import io.github.lhpalma.flashcards.ui.components.ConfirmDialog
@@ -76,6 +82,7 @@ import io.github.lhpalma.flashcards.ui.components.KeyVariant
 import io.github.lhpalma.flashcards.ui.components.Label
 import io.github.lhpalma.flashcards.ui.components.LcdDialog
 import io.github.lhpalma.flashcards.ui.components.LcdField
+import io.github.lhpalma.flashcards.ui.components.LcdValueField
 import io.github.lhpalma.flashcards.ui.components.LcdIcons
 import io.github.lhpalma.flashcards.ui.components.OutlineBox
 import io.github.lhpalma.flashcards.ui.components.Page
@@ -95,7 +102,10 @@ data class DeckUi(
     val groups: List<Group> = emptyList(),
     val cards: List<Card> = emptyList(),
     val counts: DeckCounts = DeckCounts.EMPTY,
-)
+    val notes: Map<Long, Note> = emptyMap(),
+) {
+    fun noteOf(c: Card): Note? = c.noteId?.let { notes[it] }
+}
 
 class DeckViewModel(private val app: FlashcardsApp, private val deckId: Long) : ViewModel() {
     private val repo = app.repo
@@ -106,13 +116,25 @@ class DeckViewModel(private val app: FlashcardsApp, private val deckId: Long) : 
         repo.observeGroups(),
         repo.observeCardsOfDeck(deckId),
         repo.observeCounts(clock(20_000)).map { it[deckId] ?: DeckCounts.EMPTY },
-    ) { deck, groups, cards, counts -> DeckUi(true, deck, groups, cards, counts) }
+        repo.observeNotesOfDeck(deckId).map { list -> list.associateBy { it.id } },
+    ) { deck, groups, cards, counts, notes -> DeckUi(true, deck, groups, cards, counts, notes) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DeckUi())
 
-    fun saveCard(card: Card?, front: String, back: String, tags: List<String>, explanation: String) =
-        viewModelScope.launch { repo.saveCard(deckId, card, front, back, tags, explanation) }
+    /**
+     * Salva o que veio do editor. Nota existente: edita a nota (e as fichas dela). Lacunas ou "invertida" numa ficha
+     * nova ou avulsa: cria a nota (a ficha avulsa vira a primeira ficha dela). O resto é uma ficha avulsa comum.
+     */
+    fun save(card: Card?, note: Note?, d: NoteDraft) = viewModelScope.launch {
+        when {
+            note != null -> repo.saveNote(deckId, note, note.type, d.front, d.back, d.explanation, d.tags, d.reverse)
+            d.type == NoteType.CLOZE || d.reverse -> repo.saveNote(deckId, null, d.type, d.front, d.back, d.explanation, d.tags, d.reverse, fromCard = card)
+            else -> repo.saveCard(deckId, card, d.front, d.back, d.tags, d.explanation)
+        }
+    }
 
-    fun deleteCard(id: Long) = viewModelScope.launch { repo.deleteCard(id) }
+    fun delete(card: Card, note: Note?) = viewModelScope.launch {
+        if (note != null) repo.deleteNote(note.id) else repo.deleteCard(card.id)
+    }
     fun rename(name: String) = viewModelScope.launch { repo.renameDeck(deckId, name) }
     fun move(groupId: Long?) = viewModelScope.launch { repo.moveDeck(deckId, groupId) }
     fun setTypeAnswer(on: Boolean) = viewModelScope.launch { repo.setTypeAnswer(deckId, on) }
@@ -135,7 +157,7 @@ class DeckViewModel(private val app: FlashcardsApp, private val deckId: Long) : 
         val deck = s.deck ?: return@launch
         val path = groupPath(s.groups, deck.groupId) + deck.name
         status.value = try {
-            app.files.writeText(uri, toAnki(path.joinToString("::"), repo.cardsOfDeck(deckId).sortedBy { it.id }.map { ParsedCard(it.front, it.back, it.tags, it.explanation) }))
+            app.files.writeText(uri, toAnki(path.joinToString("::"), repo.ankiRows(deckId)))
             "Deck exportado."
         } catch (e: Exception) {
             "Não consegui salvar o arquivo."
@@ -286,7 +308,7 @@ fun DeckScreen(deckId: Long, onBack: () -> Unit, study: (String) -> Unit) {
                 item(key = "empty") { EmptyText(if (all.isEmpty()) "Deck vazio. Crie a primeira ficha." else "Nenhuma ficha encontrada.") }
             } else {
                 items(shown, key = { it.second.id }) { (n, c) ->
-                    CardRow(n, c, now) { editing = c; editorOpen = true }
+                    CardRow(n, c, ui.noteOf(c), now) { editing = c; editorOpen = true }
                 }
             }
             item(key = "end") { Spacer(Modifier.height(8.dp)) }
@@ -294,10 +316,14 @@ fun DeckScreen(deckId: Long, onBack: () -> Unit, study: (String) -> Unit) {
     }
 
     if (editorOpen) {
-        CardEditor(
-            card = editing,
-            onSave = { f, b, t, e -> vm.saveCard(editing, f, b, t, e) },
-            onDelete = { editing?.let { vm.deleteCard(it.id) } },
+        val card = editing
+        val note = card?.let { ui.noteOf(it) }
+        NoteEditor(
+            card = card,
+            note = note,
+            noteCards = note?.let { n -> all.count { it.noteId == n.id } } ?: 1,
+            onSave = { d -> vm.save(card, note, d) },
+            onDelete = { card?.let { vm.delete(it, note) } },
             onClose = { editorOpen = false },
         )
     }
@@ -327,7 +353,7 @@ fun DeckScreen(deckId: Long, onBack: () -> Unit, study: (String) -> Unit) {
 }
 
 @Composable
-private fun CardRow(n: Int, c: Card, now: Long, onClick: () -> Unit) {
+private fun CardRow(n: Int, c: Card, note: Note?, now: Long, onClick: () -> Unit) {
     val lcd = LocalLcd.current
     val shape = RoundedCornerShape(10.dp)
     Column(
@@ -343,6 +369,10 @@ private fun CardRow(n: Int, c: Card, now: Long, onClick: () -> Unit) {
         Text(
             buildString {
                 append("#${pad(n, 3)} · ${stateLabel(c, now)}")
+                when {
+                    note?.type == NoteType.CLOZE -> append(" · LACUNA ${c.ord}")
+                    note != null && c.ord == 1 -> append(" · INVERTIDA")
+                }
                 if (isLeech(c.lapses)) append(" · ERRADA ${c.lapses}×")
                 if (c.explanation.isNotBlank()) append(" · + POR QUÊ")
                 if (c.tags.isNotEmpty()) append(" · " + c.tags.joinToString(" · "))
@@ -355,24 +385,88 @@ private fun CardRow(n: Int, c: Card, now: Long, onClick: () -> Unit) {
     }
 }
 
+/** O que o editor devolve ao salvar. */
+data class NoteDraft(
+    val type: NoteType,
+    val front: String,
+    val back: String,
+    val explanation: String,
+    val tags: List<String>,
+    val reverse: Boolean,
+)
+
+/**
+ * Editor de fichas e notas. Uma ficha nova pode ser "frente e verso" (com a opção de criar também a invertida) ou
+ * "lacunas" (cada trecho escondido vira uma ficha). Ao editar uma ficha que veio de uma nota, edita a nota inteira.
+ * [noteCards]: quantas fichas a nota tem hoje (para o aviso de exclusão).
+ */
 @Composable
-private fun CardEditor(card: Card?, onSave: (String, String, List<String>, String) -> Unit, onDelete: () -> Unit, onClose: () -> Unit) {
-    var front by remember { mutableStateOf(card?.front ?: "") }
-    var back by remember { mutableStateOf(card?.back ?: "") }
-    var explanation by remember { mutableStateOf(card?.explanation ?: "") }
-    var tags by remember { mutableStateOf(card?.tags?.joinToString(" ") ?: "") }
+private fun NoteEditor(card: Card?, note: Note?, noteCards: Int, onSave: (NoteDraft) -> Unit, onDelete: () -> Unit, onClose: () -> Unit) {
+    var type by remember { mutableStateOf(note?.type ?: NoteType.BASIC) }
+    var front by remember { mutableStateOf(note?.takeIf { it.type == NoteType.BASIC }?.front ?: card?.front ?: "") }
+    var clozeText by remember { mutableStateOf(TextFieldValue(note?.takeIf { it.type == NoteType.CLOZE }?.front ?: "")) }
+    var back by remember { mutableStateOf(note?.back ?: card?.back ?: "") }
+    var reverse by remember { mutableStateOf(note?.reverse ?: false) }
+    var explanation by remember { mutableStateOf(note?.explanation ?: card?.explanation ?: "") }
+    var tags by remember { mutableStateOf((note?.tags ?: card?.tags)?.joinToString(" ") ?: "") }
     var confirm by remember { mutableStateOf(false) }
-    val valid = front.isNotBlank() && back.isNotBlank()
+    val holes = remember(clozeText.text) { clozeNumbers(normalizeCloze(clozeText.text)).size }
+    val valid = when (type) {
+        NoteType.BASIC -> front.isNotBlank() && back.isNotBlank()
+        NoteType.CLOZE -> holes > 0
+    }
     val save = {
         if (valid) {
-            onSave(front.trim(), back.trim(), tags.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }, explanation.trim())
+            onSave(
+                NoteDraft(
+                    type = type,
+                    front = (if (type == NoteType.CLOZE) clozeText.text else front).trim(),
+                    back = back.trim(),
+                    explanation = explanation.trim(),
+                    tags = tags.trim().split(Regex("\\s+")).filter { it.isNotEmpty() },
+                    reverse = reverse,
+                ),
+            )
             onClose()
         }
     }
     LcdDialog(onClose) {
-        DialogTitle(if (card != null) "Editar ficha" else "Nova ficha")
-        LcdField("Frente", front, { front = it }, singleLine = false, minLines = 3, autoFocus = card == null)
-        LcdField("Verso", back, { back = it }, singleLine = false, minLines = 4)
+        DialogTitle(
+            when {
+                note?.type == NoteType.CLOZE -> "Editar lacunas"
+                card != null -> "Editar ficha"
+                else -> "Nova ficha"
+            },
+        )
+        // O tipo só se escolhe ao criar: trocar o tipo de uma nota existente apagaria as fichas dela.
+        if (card == null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Choice("Frente e verso", type == NoteType.BASIC, { type = NoteType.BASIC }, Modifier.weight(1f))
+                Choice("Lacunas", type == NoteType.CLOZE, { type = NoteType.CLOZE }, Modifier.weight(1f))
+            }
+        }
+        if (type == NoteType.BASIC) {
+            LcdField("Frente", front, { front = it }, singleLine = false, minLines = 3, autoFocus = card == null)
+            LcdField("Verso", back, { back = it }, singleLine = false, minLines = 4)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Chip("+ Invertida (verso → frente)", reverse) { reverse = !reverse }
+                Hint(
+                    if (reverse) "Cria também a ficha que pergunta o verso e responde a frente, com agendamento próprio."
+                    else "Ligue para estudar também o caminho contrário (por exemplo, português → inglês).",
+                )
+            }
+        } else {
+            LcdValueField("Texto", clozeText, { clozeText = it }, autoFocus = card == null)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Key("[...] Esconder trecho", {
+                    val (text, cursor) = wrapCloze(clozeText.text, clozeText.selection.min, clozeText.selection.max)
+                    clozeText = TextFieldValue(text, TextRange(cursor))
+                }, Modifier.weight(1f), KeyVariant.OUTLINE)
+                Text(if (holes == 1) "1 ficha" else "$holes fichas", style = Type.mono(13.sp, 0.08.em), color = LocalLcd.current.muted)
+            }
+            Hint("Selecione um trecho e toque em Esconder, ou escreva {{assim}}. Cada lacuna vira uma ficha; {{c1::...}} em dois lugares vira uma ficha só.")
+            LcdField("Extra (opcional)", back, { back = it }, singleLine = false, minLines = 2, style = Type.mono(16.sp))
+        }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             LcdField("Explicação / por quê (opcional)", explanation, { explanation = it }, singleLine = false, minLines = 2, style = Type.mono(16.sp))
             Hint("Raciocínio, fonte ou exemplo. Aparece depois da resposta.")
@@ -389,7 +483,10 @@ private fun CardEditor(card: Card?, onSave: (String, String, List<String>, Strin
     }
     if (confirm) {
         ConfirmDialog(
-            "Excluir ficha", "Excluir esta ficha? Não dá para desfazer.", "Excluir",
+            if (note != null) "Excluir nota" else "Excluir ficha",
+            if (note != null && noteCards > 1) "Excluir esta nota e as $noteCards fichas dela? Não dá para desfazer."
+            else "Excluir esta ficha? Não dá para desfazer.",
+            "Excluir",
             onConfirm = { onDelete(); onClose() }, onDismiss = { confirm = false },
         )
     }

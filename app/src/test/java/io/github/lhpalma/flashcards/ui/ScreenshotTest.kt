@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
@@ -116,6 +117,11 @@ class ScreenshotTest {
         }
         dao.cardsOfDeck(anat).forEach { dao.updateCard(it.copy(state = CardState.REVIEW, interval = 30, reps = 3, due = addDays(now, 12))) }
         dao.cardsOfDeck(book).forEach { dao.updateCard(it.copy(state = CardState.REVIEW, interval = 5, reps = 1, due = addDays(now, 2))) }
+        repo.saveNote(
+            book, null, io.github.lhpalma.flashcards.core.NoteType.CLOZE,
+            "O Sistema 1 opera de forma {{automática}} e {{rápida}}, com pouco ou nenhum {{esforço}}.",
+            "Kahneman, Rápido e Devagar, cap. 1", "", listOf("cap1"), reverse = false,
+        )
 
         // Histórico de estudo dos últimos meses, para o mapa de calor e a sequência.
         val logs = mutableListOf<ReviewLog>()
@@ -205,5 +211,17 @@ class ScreenshotTest {
         rule.onNodeWithContentDescription("Voltar").performClick()
         waitText("INGLÊS")
         shot("09-decks-sage")
+
+        // Fichas de lacuna: o deck mostra de onde vem cada ficha, e o estudo esconde só o trecho da vez.
+        rule.onNodeWithContentDescription("Abrir deck Rápido e Devagar").performScrollTo().performClick()
+        waitText("LACUNA 1")
+        shot("10-deck-cloze")
+        rule.onNodeWithText("▶ ESTUDAR", substring = true).performClick()
+        waitText("FRENTE · LACUNA 1")
+        shot("11-cloze-front")
+        rule.onNodeWithText("▶ MOSTRAR RESPOSTA").performClick()
+        rule.mainClock.advanceTimeBy(800)
+        waitText("VERSO · LACUNA 1")
+        shot("12-cloze-back")
     }
 }

@@ -5,6 +5,11 @@ import io.github.lhpalma.flashcards.core.BackupFacts
 import io.github.lhpalma.flashcards.core.CardState
 import io.github.lhpalma.flashcards.core.DAY_MS
 import io.github.lhpalma.flashcards.core.Grade
+import io.github.lhpalma.flashcards.core.NoteType
+import io.github.lhpalma.flashcards.core.clozeNumbers
+import io.github.lhpalma.flashcards.core.hasCloze
+import io.github.lhpalma.flashcards.core.normalizeCloze
+import io.github.lhpalma.flashcards.core.noteFaces
 import io.github.lhpalma.flashcards.core.ParsedCard
 import io.github.lhpalma.flashcards.core.SNOOZE_DAYS
 import io.github.lhpalma.flashcards.core.descendantIds
@@ -158,19 +163,105 @@ class Repository(private val db: AppDatabase) {
 
     suspend fun deleteDeck(id: Long) = db.withTransaction {
         dao.deleteCardsOfDeck(id)
+        dao.deleteNotesOfDeck(id)
         dao.deleteReviewsOfDeck(id)
         dao.deleteDeck(id)
     }
 
     /* ---------- fichas ---------- */
 
-    /** Acrescenta fichas ao deck, pulando as que têm a mesma frente de uma que já existe. Devolve quantas entraram. */
+    /**
+     * Acrescenta fichas ao deck, pulando as que têm a mesma frente de uma que já existe. Uma linha com lacunas
+     * (`{{c1::...}}`, como o Anki exporta) vira uma nota de lacunas. Devolve quantas fichas entraram.
+     */
     suspend fun addCards(deckId: Long, parsed: List<ParsedCard>): Int = db.withTransaction {
-        val existing = dao.frontsOfDeck(deckId).toHashSet()
+        val existing = (dao.frontsOfDeck(deckId) + dao.noteFrontsOfDeck(deckId)).toHashSet()
         val now = System.currentTimeMillis()
-        val rows = parsed.filter { existing.add(it.front) }.map { Card.create(deckId, it.front, it.back, it.tags, newSrs(now), now, it.explanation) }
-        dao.insertCards(rows)
-        rows.size
+        val plain = mutableListOf<Card>()
+        var fromNotes = 0
+        for (p in parsed) {
+            if (hasCloze(p.front)) {
+                val text = normalizeCloze(p.front)
+                if (!existing.add(text)) continue
+                saveNote(deckId, null, NoteType.CLOZE, text, p.back, p.explanation, p.tags, reverse = false)
+                fromNotes += clozeNumbers(text).size
+            } else if (existing.add(p.front)) {
+                plain += Card.create(deckId, p.front, p.back, p.tags, newSrs(now), now, p.explanation)
+            }
+        }
+        dao.insertCards(plain)
+        plain.size + fromNotes
+    }
+
+    /* ---------- notas ---------- */
+
+    fun observeNotesOfDeck(deckId: Long) = dao.observeNotesOfDeck(deckId)
+
+    suspend fun allNotes(): List<Note> = dao.allNotes()
+
+    /**
+     * Cria ou edita uma nota e acerta as fichas dela: atualiza as que continuam (sem perder o agendamento), cria as
+     * novas (lacuna nova, invertida ligada) e apaga as que deixaram de existir (lacuna removida, invertida desligada).
+     * [fromCard] é uma ficha avulsa que passa a ter nota (por exemplo, ao ligar a invertida): ela vira a face 0.
+     * Devolve o id da nota.
+     */
+    suspend fun saveNote(
+        deckId: Long,
+        note: Note?,
+        type: NoteType,
+        front: String,
+        back: String,
+        explanation: String,
+        tags: List<String>,
+        reverse: Boolean,
+        fromCard: Card? = null,
+    ): Long = db.withTransaction {
+        val now = System.currentTimeMillis()
+        val text = if (type == NoteType.CLOZE) normalizeCloze(front) else front
+        val base = note ?: Note(deckId = deckId, type = type, front = "", createdAt = fromCard?.createdAt ?: now)
+        val saved = base.copy(
+            type = type, front = text, back = back, explanation = explanation, tags = tags,
+            reverse = reverse && type == NoteType.BASIC,
+        )
+        val id = if (note == null) dao.insertNote(saved) else saved.id.also { dao.updateNote(saved) }
+        if (fromCard != null) dao.updateCard(fromCard.copy(noteId = id, ord = 0))
+
+        val existing = dao.cardsOfNote(id).associateBy { it.ord }
+        val faces = noteFaces(type, text, back, saved.reverse)
+        for (f in faces) {
+            val c = existing[f.ord]
+            if (c != null) {
+                dao.updateCard(c.copy(front = f.front, back = f.back, explanation = explanation, tags = tags))
+            } else {
+                dao.insertCard(Card.create(deckId, f.front, f.back, tags, newSrs(now), now, explanation).copy(noteId = id, ord = f.ord))
+            }
+        }
+        val keep = faces.map { it.ord }.toSet()
+        existing.values.filter { it.ord !in keep }.forEach { dao.deleteCard(it.id) }
+        id
+    }
+
+    /** Apaga a nota e todas as fichas dela (o histórico de revisões fica, como ao apagar uma ficha). */
+    suspend fun deleteNote(id: Long) = db.withTransaction {
+        dao.deleteCardsOfNote(id)
+        dao.deleteNote(id)
+    }
+
+    /**
+     * Linhas para exportar no formato do Anki: cada nota sai uma vez só, com o texto original (as lacunas ficam no
+     * formato `{{c1::...}}`, que o Anki entende); as fichas avulsas saem como estão.
+     */
+    suspend fun ankiRows(deckId: Long): List<ParsedCard> {
+        val notes = dao.allNotes().filter { it.deckId == deckId }.associateBy { it.id }
+        val done = HashSet<Long>()
+        return dao.cardsOfDeck(deckId).sortedBy { it.id }.mapNotNull { c ->
+            val n = c.noteId?.let { notes[it] }
+            when {
+                n == null -> ParsedCard(c.front, c.back, c.tags, c.explanation)
+                done.add(n.id) -> ParsedCard(n.front, n.back, n.tags, n.explanation)
+                else -> null
+            }
+        }
     }
 
     data class ImportResult(val deckId: Long, val groupId: Long?, val added: Int)
@@ -299,6 +390,7 @@ class Repository(private val db: AppDatabase) {
             cards = dao.allCards(),
             reviews = dao.allReviews(),
             settings = settings(),
+            notes = dao.allNotes(),
         )
     }
 
@@ -320,7 +412,9 @@ class Repository(private val db: AppDatabase) {
         dao.clearDecks()
         dao.clearCards()
         dao.clearReviews()
+        dao.clearNotes()
         dao.insertGroups(b.groups ?: emptyList())
+        dao.insertNotes(b.notes)
         dao.insertDecks(b.decks)
         dao.insertCards(b.cards)
         dao.insertReviews(b.reviews)

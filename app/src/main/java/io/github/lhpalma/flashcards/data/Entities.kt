@@ -6,6 +6,7 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import io.github.lhpalma.flashcards.core.CardState
 import io.github.lhpalma.flashcards.core.LearningMode
+import io.github.lhpalma.flashcards.core.NoteType
 import io.github.lhpalma.flashcards.core.Scheduled
 import io.github.lhpalma.flashcards.core.Srs
 import kotlinx.serialization.SerialName
@@ -39,7 +40,7 @@ data class Group(
 @Serializable
 @Entity(
     tableName = "cards",
-    indices = [Index("deckId"), Index("due"), Index(value = ["deckId", "state"])],
+    indices = [Index("deckId"), Index("due"), Index(value = ["deckId", "state"]), Index("noteId")],
 )
 data class Card(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -58,6 +59,11 @@ data class Card(
     val lapses: Int,
     override val due: Long,
     val step: Int = 0,
+    /** Nota que gerou a ficha (lacunas, invertida). Nula = ficha avulsa, editada direto. */
+    val noteId: Long? = null,
+    /** Qual ficha da nota: 0 = frente → verso, 1 = invertida; no cloze, o número da lacuna. */
+    @ColumnInfo(defaultValue = "0")
+    val ord: Int = 0,
 ) : Scheduled {
     val srs: Srs get() = Srs(state, ease, interval, reps, lapses, due, step)
 
@@ -73,6 +79,25 @@ data class Card(
             )
     }
 }
+
+/**
+ * Nota: o "original" de onde saem uma ou mais fichas. No básico, [front] e [back] são a frente e o verso
+ * (com [reverse], também a ficha invertida). No cloze, [front] é o texto com as lacunas e [back] um extra opcional,
+ * mostrado no verso. As fichas guardam a frente e o verso já prontos, então o app web consegue estudá-las.
+ */
+@Serializable
+@Entity(tableName = "notes", indices = [Index("deckId")])
+data class Note(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val deckId: Long,
+    val type: NoteType,
+    val front: String,
+    val back: String = "",
+    val explanation: String = "",
+    val tags: List<String> = emptyList(),
+    val reverse: Boolean = false,
+    val createdAt: Long,
+)
 
 @Serializable
 @Entity(tableName = "reviews", indices = [Index("deckId"), Index("ts"), Index("cardId")])
@@ -124,4 +149,6 @@ data class Backup(
     val cards: List<Card>,
     val reviews: List<ReviewLog> = emptyList(),
     val settings: Settings = Settings(),
+    /** Notas (lacunas, invertidas). O app web ignora este campo e estuda as fichas normalmente. */
+    val notes: List<Note> = emptyList(),
 )

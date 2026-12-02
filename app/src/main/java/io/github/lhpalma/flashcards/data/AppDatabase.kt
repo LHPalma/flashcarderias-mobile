@@ -23,8 +23,8 @@ class Converters {
 }
 
 @Database(
-    entities = [Deck::class, Group::class, Card::class, ReviewLog::class, MetaRow::class],
-    version = 3,
+    entities = [Deck::class, Group::class, Card::class, ReviewLog::class, MetaRow::class, Note::class],
+    version = 4,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -48,7 +48,22 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        val MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3)
+        /** v4: notas (lacunas e fichas invertidas). As fichas que já existem continuam avulsas, sem nota. */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `notes` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `deckId` INTEGER NOT NULL, " +
+                        "`type` TEXT NOT NULL, `front` TEXT NOT NULL, `back` TEXT NOT NULL, `explanation` TEXT NOT NULL, " +
+                        "`tags` TEXT NOT NULL, `reverse` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL)",
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_notes_deckId` ON `notes` (`deckId`)")
+                db.execSQL("ALTER TABLE cards ADD COLUMN noteId INTEGER")
+                db.execSQL("ALTER TABLE cards ADD COLUMN ord INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_cards_noteId` ON `cards` (`noteId`)")
+            }
+        }
+
+        val MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
 
         fun open(context: Context): AppDatabase =
             Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, NAME)

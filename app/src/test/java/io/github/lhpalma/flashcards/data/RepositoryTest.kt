@@ -6,6 +6,7 @@ import io.github.lhpalma.flashcards.core.CardState
 import io.github.lhpalma.flashcards.core.DAY_MS
 import io.github.lhpalma.flashcards.core.LearningMode
 import io.github.lhpalma.flashcards.core.MIN
+import io.github.lhpalma.flashcards.core.NoteType
 import io.github.lhpalma.flashcards.core.ParsedCard
 import io.github.lhpalma.flashcards.core.addDays
 import io.github.lhpalma.flashcards.core.groupPath
@@ -148,6 +149,51 @@ class RepositoryTest {
         // A revisão rápida traz todas, inclusive as que não vencem hoje.
         assertEquals(listOf("a", "b", "c"), repo.cramCards(listOf(deck)).map { it.front })
         assertEquals(listOf("c"), repo.cramCards(null, "nomes").map { it.front })
+    }
+
+    @Test fun `nota de lacunas cria uma ficha por lacuna e editar nao perde o agendamento`() = runBlocking {
+        val deck = repo.createDeck("D")
+        val id = repo.saveNote(deck, null, NoteType.CLOZE, "O {{rápido}} e o {{lento}}", "extra", "", listOf("t"), reverse = false)
+        val note = dao.note(id)!!
+        assertEquals("O {{c1::rápido}} e o {{c2::lento}}", note.front) // atalhos numerados ao salvar
+        val cards = dao.cardsOfNote(id).sortedBy { it.ord }
+        assertEquals(listOf(1, 2), cards.map { it.ord })
+        assertEquals("O [...] e o lento", cards[0].front)
+        assertEquals("O [rápido] e o lento\n\nextra", cards[0].back)
+
+        // Estuda a lacuna 1, depois edita: some a lacuna 2, entra a 3. A 1 mantém o agendamento.
+        val studied = repo.gradeCard(cards[0].id, 3, System.currentTimeMillis())
+        repo.saveNote(deck, note, NoteType.CLOZE, "O {{c1::rápido}} e o lento {{c3::sempre}}", "", "", listOf("t"), reverse = false)
+        val after = dao.cardsOfNote(id).associateBy { it.ord }
+        assertEquals(setOf(1, 3), after.keys)
+        assertEquals(studied.due, after.getValue(1).due)
+        assertEquals(CardState.NEW, after.getValue(3).state)
+
+        repo.deleteNote(id)
+        assertEquals(0, dao.cardsOfDeck(deck).size)
+        assertNull(dao.note(id))
+    }
+
+    @Test fun `importa linha com lacunas do Anki e exporta a nota uma vez so`() = runBlocking {
+        val deck = repo.importDeck(
+            listOf("Livro"),
+            listOf(ParsedCard("{{c1::Fêmur}} é o maior {{c2::osso}}", "anatomia", listOf("ossos")), ParsedCard("a", "b", emptyList())),
+        )
+        assertEquals(3, deck.added) // 2 lacunas + 1 ficha comum
+        assertEquals(0, repo.addCards(deck.deckId, listOf(ParsedCard("{{c1::Fêmur}} é o maior {{c2::osso}}", "x", emptyList())))) // repetida
+        val rows = repo.ankiRows(deck.deckId)
+        assertEquals(listOf("{{c1::Fêmur}} é o maior {{c2::osso}}", "a"), rows.map { it.front })
+    }
+
+    @Test fun `backup leva as notas e apagar o deck apaga as notas`() = runBlocking {
+        val deck = repo.createDeck("D")
+        val id = repo.saveNote(deck, null, NoteType.CLOZE, "{{a}} {{b}}", "", "", emptyList(), reverse = false)
+        val text = repo.encodeBackup(repo.exportBackup())
+        repo.importBackup(repo.decodeBackup(text))
+        assertEquals("{{c1::a}} {{c2::b}}", dao.note(id)!!.front)
+        assertEquals(2, dao.cardsOfNote(id).size)
+        repo.deleteDeck(deck)
+        assertEquals(0, dao.allNotes().size)
     }
 
     @Test fun `contagens separam as fichas em espera e guardam a primeira a voltar`() = runBlocking {
