@@ -157,3 +157,10 @@ class DueTest {
         assertEquals("1 ano", formatDue(addDays(NOW, 365), NOW))
     }
 }
+
+class GuessTest {
+    @Test fun `chute so muda Bom e Facil`() {
+        assertEquals(listOf(1, 2, 2, 2), GRADES.map { effectiveGrade(it, guessed = true) })
+        assertEquals(GRADES, GRADES.map { effectiveGrade(it, guessed = false) })
+    }
+}

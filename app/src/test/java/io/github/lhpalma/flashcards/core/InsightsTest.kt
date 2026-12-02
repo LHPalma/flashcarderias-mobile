@@ -53,4 +53,9 @@ class InsightsTest {
         assertEquals("4,2 s", formatSeconds(4200))
         assertEquals("1 min 5 s", formatSeconds(65_000))
     }
+
+    @Test fun `acerto de chute nao conta como lembrar`() {
+        val r = retentionBy(listOf(Answer(1, 1, at(1), 3, false, guessed = true), Answer(2, 1, at(1), 3, false))) { listOf("x") }
+        assertEquals(Retention(1, 2), r.getValue("x"))
+    }
 }

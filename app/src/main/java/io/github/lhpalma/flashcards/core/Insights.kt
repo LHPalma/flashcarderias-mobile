@@ -7,7 +7,7 @@ import java.time.temporal.ChronoUnit
 import kotlin.math.roundToInt
 
 /** Uma resposta do histórico, reduzida ao que as estatísticas usam. */
-data class Answer(val cardId: Long, val deckId: Long, val ts: Long, val grade: Int, val wasNew: Boolean, val durationMs: Int = 0)
+data class Answer(val cardId: Long, val deckId: Long, val ts: Long, val grade: Int, val wasNew: Boolean, val durationMs: Int = 0, val guessed: Boolean = false)
 
 data class Retention(val passed: Int, val total: Int) {
     val pct: Int get() = if (total == 0) 0 else (passed * 100.0 / total).roundToInt()
@@ -23,8 +23,8 @@ fun retentionAnswers(answers: List<Answer>): List<Answer> =
         .groupBy { it.cardId to dayKey(it.ts) }
         .map { (_, list) -> list.minBy { it.ts } }
 
-/** "Difícil" conta como acerto (você lembrou, com esforço), como no Anki. */
-private fun passed(a: Answer) = a.grade >= 2
+/** "Difícil" conta como acerto (você lembrou, com esforço), como no Anki. Um acerto de chute não conta. */
+private fun passed(a: Answer) = a.grade >= 2 && !a.guessed
 
 /** Retenção agrupada por uma chave (deck, tag...). Uma resposta pode cair em várias chaves (uma ficha com duas tags). */
 fun retentionBy(answers: List<Answer>, keys: (Answer) -> Collection<String>): Map<String, Retention> {

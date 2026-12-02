@@ -244,6 +244,21 @@ class RepositoryTest {
         assertEquals(4200, dao.allReviews().single().durationMs)
     }
 
+    @Test fun `chute agenda como Dificil e fica no historico`() = runBlocking {
+        val deck = repo.importDeck(listOf("D"), cards(2)).deckId
+        val (a, b) = dao.cardsOfDeck(deck)
+        val now = System.currentTimeMillis()
+        val review = { c: io.github.lhpalma.flashcards.data.Card -> c.copy(state = CardState.REVIEW, interval = 10, ease = 2.5) }
+        dao.updateCard(review(a)); dao.updateCard(review(b))
+        val honest = repo.gradeCard(a.id, 3, now)
+        val guess = repo.gradeCard(b.id, 3, now, guessed = true)
+        assertEquals(25, honest.interval)
+        assertEquals(12, guess.interval) // como Difícil
+        val log = dao.allReviews().single { it.cardId == b.id }
+        assertEquals(3, log.grade)
+        assertTrue(log.guessed)
+    }
+
     @Test fun `contagens separam as fichas em espera e guardam a primeira a voltar`() = runBlocking {
         val deck = repo.importDeck(listOf("D"), cards(3)).deckId
         val now = System.currentTimeMillis()

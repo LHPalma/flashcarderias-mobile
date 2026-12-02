@@ -13,6 +13,7 @@ import io.github.lhpalma.flashcards.core.noteFaces
 import io.github.lhpalma.flashcards.core.ParsedCard
 import io.github.lhpalma.flashcards.core.SNOOZE_DAYS
 import io.github.lhpalma.flashcards.core.descendantIds
+import io.github.lhpalma.flashcards.core.effectiveGrade
 import io.github.lhpalma.flashcards.core.interleaveBy
 import io.github.lhpalma.flashcards.core.skipSiblings
 import io.github.lhpalma.flashcards.core.endOfDay
@@ -375,14 +376,14 @@ class Repository(private val db: AppDatabase) {
         scopeCards(deckIds, tag).sortedBy { it.id }
 
     /** Registra a resposta, atualiza o agendamento e devolve o cartão atualizado. */
-    suspend fun gradeCard(cardId: Long, grade: Grade, now: Long, durationMs: Int = 0): Card {
+    suspend fun gradeCard(cardId: Long, grade: Grade, now: Long, durationMs: Int = 0, guessed: Boolean = false): Card {
         val mode = settings().learningMode
         return db.withTransaction {
             val card = dao.card(cardId) ?: throw IllegalStateException("Cartão não encontrado")
-            val next = card.withSrs(schedule(card.srs, grade, now, mode))
+            val next = card.withSrs(schedule(card.srs, effectiveGrade(grade, guessed), now, mode))
             dao.updateCard(next)
             dao.insertReview(
-                ReviewLog(cardId = cardId, deckId = card.deckId, ts = now, grade = grade, wasNew = card.state == CardState.NEW, durationMs = durationMs),
+                ReviewLog(cardId = cardId, deckId = card.deckId, ts = now, grade = grade, wasNew = card.state == CardState.NEW, durationMs = durationMs, guessed = guessed),
             )
             next
         }

@@ -167,6 +167,7 @@ class ScreenshotTest {
         rule.onNodeWithText("▶ CONFERIR").performClick()
         rule.mainClock.advanceTimeBy(800)
         waitText("QUÃO BEM VOCÊ LEMBROU")
+        rule.onNodeWithText("? ACERTEI, MAS CHUTEI").performClick()
         shot("04-study-back")
         rule.onNodeWithContentDescription("Bom", substring = true).performClick()
         rule.mainClock.advanceTimeBy(800)

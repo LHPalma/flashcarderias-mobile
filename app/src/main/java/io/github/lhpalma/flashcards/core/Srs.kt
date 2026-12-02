@@ -141,8 +141,14 @@ fun formatDue(due: Long, now: Long): String {
     return "$text ${if (y == 1.0) "ano" else "anos"}"
 }
 
-fun previewLabels(c: Srs, now: Long, mode: LearningMode = LearningMode.FAST): Map<Grade, String> =
-    GRADES.associateWith { formatDue(schedule(c, it, now, mode).due, now) }
+/**
+ * "Acertei, mas chutei": um Bom ou Fácil de chute agenda como Difícil, para a ficha voltar mais cedo.
+ * Errei e Difícil não mudam.
+ */
+fun effectiveGrade(grade: Grade, guessed: Boolean): Grade = if (guessed && grade >= 3) 2 else grade
+
+fun previewLabels(c: Srs, now: Long, mode: LearningMode = LearningMode.FAST, guessed: Boolean = false): Map<Grade, String> =
+    GRADES.associateWith { formatDue(schedule(c, effectiveGrade(it, guessed), now, mode).due, now) }
 
 /** O cartão deve aparecer agora? Aprendizado conta por horário; revisão, por dia. */
 fun isDue(c: Scheduled, now: Long): Boolean = when (c.state) {

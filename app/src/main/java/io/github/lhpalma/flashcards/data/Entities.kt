@@ -111,6 +111,9 @@ data class ReviewLog(
     /** Quanto tempo levou para responder (até 60 s; 0 = não medido, como nas revisões antigas). */
     @ColumnInfo(defaultValue = "0")
     val durationMs: Int = 0,
+    /** "Acertei, mas chutei": a nota é a que foi escolhida, mas o agendamento usou Difícil. */
+    @ColumnInfo(defaultValue = "0")
+    val guessed: Boolean = false,
 )
 
 /** Chave/valor (configurações, estado do backup), com o valor em JSON. */

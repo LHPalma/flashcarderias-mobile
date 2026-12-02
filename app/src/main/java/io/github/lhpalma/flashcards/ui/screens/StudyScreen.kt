@@ -84,6 +84,7 @@ import io.github.lhpalma.flashcards.core.previewLabels
 import io.github.lhpalma.flashcards.core.subtreeDeckIds
 import io.github.lhpalma.flashcards.data.Card
 import io.github.lhpalma.flashcards.data.Note
+import io.github.lhpalma.flashcards.ui.components.Chip
 import io.github.lhpalma.flashcards.ui.components.EmptyText
 import io.github.lhpalma.flashcards.ui.components.IconKey
 import io.github.lhpalma.flashcards.ui.components.Key
@@ -121,6 +122,7 @@ data class StudyUi(
     val tag: String? = null,
     val typeDecks: Set<Long> = emptySet(), // decks em que se digita a resposta
     val typed: String = "", // o que foi digitado para a ficha da vez
+    val guessed: Boolean = false, // "acertei, mas chutei" marcado para a ficha da vez
     val notes: Map<Long, Note> = emptyMap(), // notas das fichas (lacunas, invertidas)
 ) {
     /**
@@ -224,6 +226,8 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
 
     fun type(text: String) = ui.update { it.copy(typed = text) }
 
+    fun toggleGuess() = ui.update { if (it.flipped && !it.practice) it.copy(guessed = !it.guessed) else it }
+
     fun studyAhead() = change { it.copy(ahead = true, now = System.currentTimeMillis()) }
 
     /** Atualiza a hora (para a contagem regressiva e para as fichas que voltam do prazo). */
@@ -237,7 +241,7 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
         viewModelScope.launch {
             try {
                 val now = System.currentTimeMillis()
-                val updated = repo.gradeCard(current.id, g, now, answerDuration(shownAt, now))
+                val updated = repo.gradeCard(current.id, g, now, answerDuration(shownAt, now), ui.value.guessed)
                 change { s ->
                     val rest = s.queue.filter { it != updated.id }
                     // Fichas ainda em aprendizado e com prazo curto voltam ao fim da fila desta sessão.
@@ -251,6 +255,7 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
                         flipped = false,
                         ahead = false,
                         typed = "",
+                        guessed = false,
                         now = System.currentTimeMillis(),
                     )
                 }
@@ -379,7 +384,7 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
         else -> null
     }
 
-    val labels = remember(current, ui.flipped, ui.mode) { previewLabels(current.srs, System.currentTimeMillis(), ui.mode) }
+    val labels = remember(current, ui.flipped, ui.mode, ui.guessed) { previewLabels(current.srs, System.currentTimeMillis(), ui.mode, ui.guessed) }
     val remaining = ui.queue.mapNotNull { ui.cards[it]?.state }
     val n = remaining.count { it == CardState.NEW }
     val a = remaining.count { it == CardState.LEARNING }
@@ -407,6 +412,7 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
                     HwKey.Two, HwKey.NumPad2 -> { if (ui.flipped) grade(if (ui.practice) 3 else 2); true }
                     HwKey.Three, HwKey.NumPad3 -> { if (ui.flipped) grade(3); true }
                     HwKey.Four, HwKey.NumPad4 -> { if (ui.flipped) grade(if (ui.practice) 3 else 4); true }
+                    HwKey.C -> { vm.toggleGuess(); true } // C de "chutei"
                     else -> false
                 }
             },
@@ -431,6 +437,12 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
                             GradeKey(3, "ok", Modifier.weight(1f), label = "Acertei", dots = false) { grade(3) }
                         } else {
                             for (g in GRADES) GradeKey(g, labels.getValue(g), Modifier.weight(1f)) { grade(g) }
+                        }
+                    }
+                    if (!ui.practice) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Chip("? Acertei, mas chutei", ui.guessed, vm::toggleGuess)
+                            if (ui.guessed) Label("Bom e Fácil contam como Difícil", modifier = Modifier.weight(1f))
                         }
                     }
                 }
