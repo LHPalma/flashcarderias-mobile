@@ -8,6 +8,7 @@ import io.github.lhpalma.flashcards.core.Grade
 import io.github.lhpalma.flashcards.core.ParsedCard
 import io.github.lhpalma.flashcards.core.SNOOZE_DAYS
 import io.github.lhpalma.flashcards.core.descendantIds
+import io.github.lhpalma.flashcards.core.interleaveBy
 import io.github.lhpalma.flashcards.core.endOfDay
 import io.github.lhpalma.flashcards.core.isDue
 import io.github.lhpalma.flashcards.core.newSrs
@@ -205,6 +206,7 @@ class Repository(private val db: AppDatabase) {
      * Fichas na ordem de estudo: aprendizado vencido, revisões do dia, depois cartões novos.
      * [deckIds] limita a esses decks (um deck, um grupo inteiro); nulo = todos.
      * O limite de fichas novas por dia vale para cada deck, igual ao que a tela inicial mostra.
+     * Com mais de um deck, revisões e novas vêm intercaladas entre os decks (um de cada, em rodízio).
      */
     suspend fun buildQueue(deckIds: List<Long>?, now: Long): List<Card> {
         val all = deckIds?.flatMap { dao.cardsOfDeck(it) } ?: dao.allCards()
@@ -215,9 +217,9 @@ class Repository(private val db: AppDatabase) {
         val fresh = all.filter { it.state == CardState.NEW }
             .sortedBy { it.id }
             .groupBy { it.deckId }
-            .toSortedMap()
-            .flatMap { (deckId, list) -> list.take(maxOf(0, settings.newPerDay - (startedToday[deckId] ?: 0))) }
-        return learning + reviews + fresh
+            .mapValues { (deckId, list) -> list.take(maxOf(0, settings.newPerDay - (startedToday[deckId] ?: 0))) }
+            .values.flatten()
+        return learning + interleaveBy(reviews) { it.deckId } + interleaveBy(fresh) { it.deckId }
     }
 
     /** Registra a resposta, atualiza o agendamento e devolve o cartão atualizado. */

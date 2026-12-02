@@ -68,3 +68,15 @@ class PickNextTest {
         assertEquals(0 to 0, formatCountdown(-5))
     }
 }
+
+class InterleaveTest {
+    @Test fun `intercala em rodizio e segue com as listas mais longas`() {
+        assertEquals(listOf(1, 10, 100, 2, 20, 3), interleave(listOf(listOf(1, 2, 3), listOf(10, 20), listOf(100))))
+        assertEquals(emptyList<Int>(), interleave(emptyList<List<Int>>()))
+    }
+
+    @Test fun `interleaveBy agrupa por deck em ordem de id`() {
+        val items = listOf(2L to "b1", 1L to "a1", 2L to "b2", 1L to "a2", 1L to "a3")
+        assertEquals(listOf("a1", "b1", "a2", "b2", "a3"), interleaveBy(items) { it.first }.map { it.second })
+    }
+}

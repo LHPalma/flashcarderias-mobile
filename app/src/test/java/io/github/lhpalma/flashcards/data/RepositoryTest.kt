@@ -120,6 +120,15 @@ class RepositoryTest {
         assertEquals(5, counts.getValue(b).total)
     }
 
+    @Test fun `estudar varios decks intercala as fichas entre eles`() = runBlocking {
+        repo.saveSettings(Settings(newPerDay = 3))
+        val a = repo.importDeck(listOf("A"), cards(3, "a")).deckId
+        val b = repo.importDeck(listOf("B"), cards(3, "b")).deckId
+        val queue = repo.buildQueue(listOf(a, b), System.currentTimeMillis())
+        assertEquals(listOf(a, b, a, b, a, b), queue.map { it.deckId })
+        assertEquals(listOf("a1", "b1", "a2", "b2", "a3", "b3"), queue.map { it.front })
+    }
+
     @Test fun `contagens separam as fichas em espera e guardam a primeira a voltar`() = runBlocking {
         val deck = repo.importDeck(listOf("D"), cards(3)).deckId
         val now = System.currentTimeMillis()
