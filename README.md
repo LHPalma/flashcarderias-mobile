@@ -29,12 +29,20 @@ O teste `ScreenshotTest` percorre o app com dados de exemplo e salva uma imagem 
 - **Anki** (`core/Anki.kt`): importa e exporta `.txt` com campos separados por tab. Um `#deck:Livros::Psicologia::Meu Livro` cria os grupos e põe o deck dentro.
 - **Progresso** (`core/Stats.kt`): mapa de calor de 22 semanas, sequência de dias e métricas.
 - **Dados** (`data/`): banco Room no armazenamento interno do app, que o Android não apaga para liberar espaço. O backup automático do Android (conta Google) também leva o banco. Há ainda backup e restauração em JSON nos Ajustes, e um lembrete discreto quando faz tempo que você não faz backup (`core/BackupReminder.kt`).
+- **Aprofundar o estudo:**
+  - **Explicação / por quê:** campo opcional da ficha, mostrado no verso depois da resposta.
+  - **Digitar a resposta:** opção por deck. O verso compara o que você digitou com a resposta, sem contar maiúsculas, acentos e espaços extras (`core/Answer.kt`).
+  - **Estudo personalizado** (no deck): só uma tag, só as que você errou hoje ou uma revisão rápida de tudo. As duas últimas são treino e não mudam o agendamento.
+  - **Fichas problemáticas:** o deck avisa quais foram erradas 6 vezes ou mais e lista só elas, para reescrever.
+  - **Decks intercalados:** no "Estudar tudo" e no estudo de grupo, as fichas vêm em rodízio entre os decks (`core/Queue.kt`).
+  - **Lembrete diário:** notificação no horário escolhido, quando há fichas para revisar (`reminder/`).
 - **Extras nativos:** vibração leve ao responder e atalhos de teclado físico no estudo (espaço ou Enter vira a ficha, 1 a 4 respondem).
 
 ## Organização
 
 - `core/`: lógica pura, sem Android, com testes em `src/test/.../core`.
 - `data/`: entidades e consultas do Room (`Entities.kt`, `Dao.kt`) e o `Repository.kt`. As entidades também são o formato do backup em JSON, com os mesmos nomes de campo do app web.
+- `reminder/`: lembrete diário (WorkManager e notificação).
 - `ui/`: tema LCD (`theme/`), peças repetidas (`components/`: teclas, painéis, números de LCD, janelas) e as telas (`screens/`), cada uma com seu ViewModel.
 
 As fontes (VT323, Share Tech Mono e Doto) estão em `app/src/main/res/font/`, sob a licença SIL Open Font License (`fonts-OFL.txt`).
