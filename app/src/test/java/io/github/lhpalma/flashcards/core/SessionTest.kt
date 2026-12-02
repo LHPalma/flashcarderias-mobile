@@ -80,3 +80,9 @@ class InterleaveTest {
         assertEquals(listOf("a1", "b1", "a2", "b2", "a3"), interleaveBy(items) { it.first }.map { it.second })
     }
 }
+
+class LeechTest {
+    @Test fun `ficha vira problematica a partir de 6 erros`() {
+        assertEquals(listOf(false, false, true, true), listOf(0, 5, 6, 12).map(::isLeech))
+    }
+}

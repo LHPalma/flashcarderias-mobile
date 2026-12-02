@@ -48,7 +48,9 @@ import io.github.lhpalma.flashcards.core.CardState
 import io.github.lhpalma.flashcards.core.ParsedCard
 import io.github.lhpalma.flashcards.core.endOfDay
 import io.github.lhpalma.flashcards.core.formatDue
+import io.github.lhpalma.flashcards.core.LEECH_LAPSES
 import io.github.lhpalma.flashcards.core.groupPath
+import io.github.lhpalma.flashcards.core.isLeech
 import io.github.lhpalma.flashcards.core.parseAnki
 import io.github.lhpalma.flashcards.core.slug
 import io.github.lhpalma.flashcards.core.stageBuckets
@@ -71,6 +73,7 @@ import io.github.lhpalma.flashcards.ui.components.Label
 import io.github.lhpalma.flashcards.ui.components.LcdDialog
 import io.github.lhpalma.flashcards.ui.components.LcdField
 import io.github.lhpalma.flashcards.ui.components.LcdIcons
+import io.github.lhpalma.flashcards.ui.components.OutlineBox
 import io.github.lhpalma.flashcards.ui.components.Page
 import io.github.lhpalma.flashcards.ui.components.up
 import io.github.lhpalma.flashcards.ui.theme.LocalLcd
@@ -155,6 +158,7 @@ fun DeckScreen(deckId: Long, onBack: () -> Unit, study: (String) -> Unit) {
     val lcd = LocalLcd.current
     var query by rememberSaveable { mutableStateOf("") }
     var tag by rememberSaveable { mutableStateOf<String?>(null) }
+    var onlyLeeches by rememberSaveable { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Card?>(null) }
     var editorOpen by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
@@ -178,9 +182,14 @@ fun DeckScreen(deckId: Long, onBack: () -> Unit, study: (String) -> Unit) {
     val buckets = remember(all) { stageBuckets(all.map { it.state to it.interval }) }
     val max = maxOf(1, buckets.maxOf { it.count })
     val q = query.trim().lowercase()
-    val shown = remember(all, q, tag) {
+    val leeches = remember(all) { all.count { isLeech(it.lapses) } }
+    val shown = remember(all, q, tag, onlyLeeches) {
         all.mapIndexed { i, c -> (i + 1) to c }
-            .filter { (_, c) -> (tag == null || tag in c.tags) && (q.isEmpty() || "${c.front} ${c.back}".lowercase().contains(q)) }
+            .filter { (_, c) ->
+                (tag == null || tag in c.tags) &&
+                    (!onlyLeeches || isLeech(c.lapses)) &&
+                    (q.isEmpty() || "${c.front} ${c.back}".lowercase().contains(q))
+            }
     }
     val toStudy = ui.counts.todo
     val path = groupPath(ui.groups, deck.groupId) // grupos acima deste deck, da raiz até o mais próximo
@@ -227,6 +236,25 @@ fun DeckScreen(deckId: Long, onBack: () -> Unit, study: (String) -> Unit) {
                         )
                     }
                     Key("[+] Nova ficha", { editing = null; editorOpen = true }, Modifier.weight(1f), KeyVariant.OUTLINE)
+                }
+            }
+            if (leeches > 0) {
+                item(key = "leeches") {
+                    OutlineBox(gap = 10.dp) {
+                        Label("Fichas problemáticas · $leeches")
+                        Text(
+                            "${if (leeches == 1) "1 ficha foi errada" else "$leeches fichas foram erradas"} $LEECH_LAPSES vezes ou mais. " +
+                                "Ficha que você erra sempre costuma estar mal formulada: tente reescrever, dividir em fichas menores " +
+                                "ou adicionar uma explicação.",
+                            style = Type.mono(14.sp),
+                        )
+                        Key(
+                            if (onlyLeeches) "Ver todas as fichas" else "Ver as problemáticas",
+                            { onlyLeeches = !onlyLeeches },
+                            Modifier.fillMaxWidth(),
+                            if (onlyLeeches) KeyVariant.SOLID else KeyVariant.OUTLINE,
+                        )
+                    }
                 }
             }
             item(key = "search") {
@@ -293,6 +321,7 @@ private fun CardRow(n: Int, c: Card, now: Long, onClick: () -> Unit) {
         Text(
             buildString {
                 append("#${pad(n, 3)} · ${stateLabel(c, now)}")
+                if (isLeech(c.lapses)) append(" · ERRADA ${c.lapses}×")
                 if (c.explanation.isNotBlank()) append(" · + POR QUÊ")
                 if (c.tags.isNotEmpty()) append(" · " + c.tags.joinToString(" · "))
             }.up(),

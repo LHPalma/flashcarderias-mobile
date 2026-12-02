@@ -110,7 +110,7 @@ class ScreenshotTest {
         val now = System.currentTimeMillis()
         dao.cardsOfDeck(en).take(6).forEachIndexed { i, c ->
             val interval = listOf(1, 3, 8, 21, 40, 2)[i]
-            dao.updateCard(c.copy(state = CardState.REVIEW, interval = interval, reps = 2, due = addDays(now, if (i < 2) 0 else interval)))
+            dao.updateCard(c.copy(state = CardState.REVIEW, interval = interval, reps = 2, lapses = if (i == 2) 7 else 0, due = addDays(now, if (i < 2) 0 else interval)))
         }
         dao.cardsOfDeck(anat).forEach { dao.updateCard(it.copy(state = CardState.REVIEW, interval = 30, reps = 3, due = addDays(now, 12))) }
         dao.cardsOfDeck(book).forEach { dao.updateCard(it.copy(state = CardState.REVIEW, interval = 5, reps = 1, due = addDays(now, 2))) }
