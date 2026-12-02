@@ -101,3 +101,12 @@ class PracticeTest {
         assertEquals(true, StudyMode.MISSED.practice)
     }
 }
+
+class SiblingsTest {
+    @Test fun `fica a primeira de cada nota e nenhuma das bloqueadas`() {
+        val items = listOf(1L to 10L, 2L to 10L, 3L to null, 4L to 20L, 5L to 30L)
+        val seen = mutableSetOf(30L)
+        assertEquals(listOf(1L, 3L, 4L), skipSiblings(items, { it.second }, seen).map { it.first })
+        assertEquals(setOf(10L, 20L, 30L), seen)
+    }
+}

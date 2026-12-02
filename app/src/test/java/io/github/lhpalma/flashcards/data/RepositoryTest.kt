@@ -196,6 +196,48 @@ class RepositoryTest {
         assertEquals(0, dao.allNotes().size)
     }
 
+    @Test fun `ligar a invertida numa ficha avulsa cria a irma sem perder o agendamento`() = runBlocking {
+        val deck = repo.createDeck("D")
+        repo.saveCard(deck, null, "dog", "cão", listOf("t"))
+        val studied = repo.gradeCard(dao.cardsOfDeck(deck).single().id, 3, System.currentTimeMillis())
+        val id = repo.saveNote(deck, null, NoteType.BASIC, "dog", "cão", "", listOf("t"), reverse = true, fromCard = studied)
+        val cards = dao.cardsOfNote(id).sortedBy { it.ord }
+        assertEquals(listOf(0, 1), cards.map { it.ord })
+        assertEquals(studied.id, cards[0].id)
+        assertEquals(studied.due, cards[0].due)
+        assertEquals("cão" to "dog", cards[1].front to cards[1].back)
+
+        // Desligar a invertida apaga só ela.
+        repo.saveNote(deck, dao.note(id), NoteType.BASIC, "dog", "cão", "", listOf("t"), reverse = false)
+        assertEquals(listOf(studied.id), dao.cardsOfDeck(deck).map { it.id })
+    }
+
+    @Test fun `fichas irmas nao vem juntas no mesmo dia, a nao ser que o ajuste mande`() = runBlocking {
+        val deck = repo.createDeck("D")
+        repo.saveNote(deck, null, NoteType.BASIC, "dog", "cão", "", emptyList(), reverse = true)
+        repo.saveCard(deck, null, "cat", "gato", emptyList())
+        val now = System.currentTimeMillis()
+        val first = repo.buildQueue(listOf(deck), now)
+        assertEquals(listOf("dog", "cat"), first.map { it.front }) // a invertida fica para outro dia
+
+        repo.gradeCard(first[0].id, 3, now) // estudou a da frente hoje: a irmã continua de fora
+        assertEquals(listOf("cat"), repo.buildQueue(listOf(deck), now).map { it.front })
+
+        repo.saveSettings(Settings(burySiblings = false))
+        assertEquals(listOf("cão", "cat"), repo.buildQueue(listOf(deck), now).map { it.front })
+    }
+
+    @Test fun `a contagem de novas da tela inicial bate com a fila quando ha irmas`() = runBlocking {
+        val deck = repo.createDeck("D")
+        repo.saveNote(deck, null, NoteType.CLOZE, "{{a}} {{b}} {{c}}", "", "", emptyList(), reverse = false)
+        repo.saveCard(deck, null, "x", "y", emptyList())
+        val now = System.currentTimeMillis()
+        assertEquals(repo.buildQueue(listOf(deck), now).size, repo.observeCounts(flowOf(now)).first().getValue(deck).fresh)
+        assertEquals(2, repo.observeCounts(flowOf(now)).first().getValue(deck).fresh)
+        repo.saveSettings(Settings(burySiblings = false))
+        assertEquals(4, repo.observeCounts(flowOf(now)).first().getValue(deck).fresh)
+    }
+
     @Test fun `contagens separam as fichas em espera e guardam a primeira a voltar`() = runBlocking {
         val deck = repo.importDeck(listOf("D"), cards(3)).deckId
         val now = System.currentTimeMillis()

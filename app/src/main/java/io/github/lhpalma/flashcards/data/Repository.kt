@@ -14,6 +14,7 @@ import io.github.lhpalma.flashcards.core.ParsedCard
 import io.github.lhpalma.flashcards.core.SNOOZE_DAYS
 import io.github.lhpalma.flashcards.core.descendantIds
 import io.github.lhpalma.flashcards.core.interleaveBy
+import io.github.lhpalma.flashcards.core.skipSiblings
 import io.github.lhpalma.flashcards.core.endOfDay
 import io.github.lhpalma.flashcards.core.isDue
 import io.github.lhpalma.flashcards.core.newSrs
@@ -49,6 +50,23 @@ data class DeckCounts(
 /** Aplica o limite de fichas novas do dia às contagens que vêm do banco. */
 fun DeckCountRow.withBudget(newBudget: Int): DeckCounts =
     DeckCounts(total, minOf(fresh, maxOf(0, newBudget)), learning, review, waiting, nextDue)
+
+/**
+ * Quantas revisões e quantas novas de cada deck ficam para outro dia pela regra das fichas irmãs (a mesma de
+ * [Repository.buildQueue]): devolve deckId → (revisões adiadas, novas adiadas).
+ */
+internal fun buriedByDeck(noteCards: List<NoteCardRow>, studiedToday: Set<Long>, now: Long): Map<Long, Pair<Int, Int>> {
+    val seen = HashSet<Long>()
+    noteCards.filter { (it.state == CardState.LEARNING && it.due <= now) || it.id in studiedToday }.mapTo(seen) { it.noteId }
+    val reviews = noteCards.filter { it.state == CardState.REVIEW && it.due <= endOfDay(now) }.sortedBy { it.due }
+    val fresh = noteCards.filter { it.state == CardState.NEW }.sortedBy { it.id }
+    val keptReviews = skipSiblings(reviews, { it.noteId }, seen).map { it.id }.toHashSet()
+    val keptFresh = skipSiblings(fresh, { it.noteId }, seen).map { it.id }.toHashSet()
+    val out = HashMap<Long, Pair<Int, Int>>()
+    for (c in reviews) if (c.id !in keptReviews) out[c.deckId] = (out[c.deckId] ?: (0 to 0)).let { it.first + 1 to it.second }
+    for (c in fresh) if (c.id !in keptFresh) out[c.deckId] = (out[c.deckId] ?: (0 to 0)).let { it.first to it.second + 1 }
+    return out
+}
 
 class InvalidBackupException : Exception("Arquivo de backup inválido.")
 
@@ -98,9 +116,16 @@ class Repository(private val db: AppDatabase) {
             dao.observeDeckCounts(now, endOfDay(now)),
             dao.observeNewStarted(startOfDay(now)),
             observeSettings(),
-        ) { rows, started, settings ->
+            dao.observeNoteCards(),
+            dao.observeStudiedSince(startOfDay(now)),
+        ) { rows, started, settings, noteCards, studied ->
             val startedBy = started.associate { it.deckId to it.n }
-            rows.associate { it.deckId to it.withBudget(settings.newPerDay - (startedBy[it.deckId] ?: 0)) }
+            val buried = if (settings.burySiblings) buriedByDeck(noteCards, studied.toHashSet(), now) else emptyMap()
+            rows.associate { r ->
+                val (lessReview, lessNew) = buried[r.deckId] ?: (0 to 0)
+                val row = r.copy(review = r.review - lessReview, fresh = r.fresh - lessNew)
+                r.deckId to row.withBudget(settings.newPerDay - (startedBy[r.deckId] ?: 0))
+            }
         }
     }
 
@@ -308,16 +333,23 @@ class Repository(private val db: AppDatabase) {
      * [deckIds] limita a esses decks (um deck, um grupo inteiro); nulo = todos.
      * O limite de fichas novas por dia vale para cada deck, igual ao que a tela inicial mostra.
      * Com mais de um deck, revisões e novas vêm intercaladas entre os decks (um de cada, em rodízio).
-     * Com [tag], só as fichas que têm essa tag.
+     * Com [tag], só as fichas que têm essa tag. Com o ajuste "uma por dia" (padrão), as fichas irmãs (da mesma nota)
+     * não vêm juntas: entra uma por nota, e nenhuma de nota que já teve ficha estudada hoje.
      */
     suspend fun buildQueue(deckIds: List<Long>?, now: Long, tag: String? = null): List<Card> {
         val all = scopeCards(deckIds, tag)
         val settings = settings()
         val learning = all.filter { it.state == CardState.LEARNING && isDue(it, now) }.sortedBy { it.due }
-        val reviews = all.filter { it.state == CardState.REVIEW && isDue(it, now) }.sortedBy { it.due }
+        val seen = HashSet<Long>()
+        if (settings.burySiblings) {
+            learning.mapNotNullTo(seen) { it.noteId }
+            val studied = dao.studiedSince(startOfDay(now)).toHashSet()
+            all.filter { it.id in studied }.mapNotNullTo(seen) { it.noteId }
+        }
+        fun bury(list: List<Card>) = if (settings.burySiblings) skipSiblings(list, { it.noteId }, seen) else list
+        val reviews = bury(all.filter { it.state == CardState.REVIEW && isDue(it, now) }.sortedBy { it.due })
         val startedToday = dao.newStarted(startOfDay(now)).associate { it.deckId to it.n }
-        val fresh = all.filter { it.state == CardState.NEW }
-            .sortedBy { it.id }
+        val fresh = bury(all.filter { it.state == CardState.NEW }.sortedBy { it.id })
             .groupBy { it.deckId }
             .mapValues { (deckId, list) -> list.take(maxOf(0, settings.newPerDay - (startedToday[deckId] ?: 0))) }
             .values.flatten()

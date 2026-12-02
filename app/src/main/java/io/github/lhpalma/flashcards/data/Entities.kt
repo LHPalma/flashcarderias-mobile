@@ -131,6 +131,8 @@ data class Settings(
     val reminderEnabled: Boolean = false, // lembrete diário
     val reminderHour: Int = 20,
     val reminderMinute: Int = 0,
+    /** Fichas da mesma nota (invertida, lacunas): só uma por dia. */
+    val burySiblings: Boolean = true,
 )
 
 @Serializable

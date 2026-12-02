@@ -164,6 +164,15 @@ fun SettingsScreen(onBack: () -> Unit) {
             )
         }
 
+        OutlineBox(gap = 10.dp) {
+            Label("Fichas da mesma nota", heading = true)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Choice("Uma por dia", s.burySiblings, { vm.update { it.copy(burySiblings = true) } }, Modifier.weight(1f))
+                Choice("Todas juntas", !s.burySiblings, { vm.update { it.copy(burySiblings = false) } }, Modifier.weight(1f))
+            }
+            Hint("A ficha invertida e as outras lacunas de um texto mostram a resposta da irmã. \"Uma por dia\" deixa as irmãs para outro dia, para você lembrar de verdade.")
+        }
+
         Stepper("Novas fichas por dia / deck", s.newPerDay, 0, 100, 5) { v -> vm.update { it.copy(newPerDay = v) } }
         Stepper("Meta de revisões por dia", s.dailyGoal, 5, 200, 5) { v -> vm.update { it.copy(dailyGoal = v) } }
         Hint(STEP_HINT)

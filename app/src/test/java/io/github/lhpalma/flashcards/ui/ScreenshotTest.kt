@@ -194,6 +194,12 @@ class ScreenshotTest {
         waitText("EDITAR FICHA")
         shot("06-card-editor")
         rule.onNodeWithText("CANCELAR").performClick()
+        rule.onNodeWithText("[+] NOVA FICHA").performClick()
+        waitText("NOVA FICHA")
+        rule.onNodeWithText("LACUNAS").performClick()
+        rule.onNodeWithContentDescription("Texto").performTextInput("A mitocôndria produz {{ATP}} por {{respiração celular}}.")
+        shot("06b-cloze-editor")
+        rule.onNodeWithText("CANCELAR").performClick()
         rule.onNodeWithContentDescription("Voltar").performClick()
 
         waitDesc("Progresso")

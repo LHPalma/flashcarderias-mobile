@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.Query
 import androidx.room.Update
 import androidx.room.Upsert
+import io.github.lhpalma.flashcards.core.CardState
 import io.github.lhpalma.flashcards.core.GradeAt
 import kotlinx.coroutines.flow.Flow
 
@@ -20,6 +21,9 @@ data class DeckCountRow(
 )
 
 data class DeckTally(val deckId: Long, val n: Int)
+
+/** Ficha que veio de uma nota, reduzida ao que a regra das irmãs usa. */
+data class NoteCardRow(val id: Long, val deckId: Long, val noteId: Long, val state: CardState, val due: Long)
 
 @Dao
 interface FlashDao {
@@ -197,6 +201,15 @@ interface FlashDao {
 
     @Query("SELECT deckId, COUNT(*) AS n FROM reviews WHERE ts >= :since AND wasNew = 1 GROUP BY deckId")
     suspend fun newStarted(since: Long): List<DeckTally>
+
+    @Query("SELECT DISTINCT cardId FROM reviews WHERE ts >= :since")
+    suspend fun studiedSince(since: Long): List<Long>
+
+    @Query("SELECT DISTINCT cardId FROM reviews WHERE ts >= :since")
+    fun observeStudiedSince(since: Long): Flow<List<Long>>
+
+    @Query("SELECT id, deckId, noteId, state, due FROM cards WHERE noteId IS NOT NULL")
+    fun observeNoteCards(): Flow<List<NoteCardRow>>
 
     @Query("SELECT DISTINCT cardId FROM reviews WHERE ts >= :since AND grade = 1")
     suspend fun missedSince(since: Long): List<Long>

@@ -49,3 +49,12 @@ fun practiceStep(queue: List<Long>, id: Long, correct: Boolean): List<Long> {
     val rest = queue.filter { it != id }
     return if (correct) rest else rest + id
 }
+
+/**
+ * Adia as fichas irmãs (da mesma nota): fica só a primeira de cada nota, e nenhuma das notas em [blocked]
+ * (as que já têm ficha estudada hoje ou em aprendizado). A ficha invertida e as outras lacunas mostram a resposta
+ * da irmã, então estudar as duas no mesmo dia vira reconhecimento, não lembrança. Fichas sem nota passam sempre.
+ * [seen] é atualizado, para a mesma regra valer entre listas (revisões e depois novas).
+ */
+fun <T> skipSiblings(items: List<T>, noteOf: (T) -> Long?, seen: MutableSet<Long>): List<T> =
+    items.filter { item -> noteOf(item)?.let { seen.add(it) } ?: true }
