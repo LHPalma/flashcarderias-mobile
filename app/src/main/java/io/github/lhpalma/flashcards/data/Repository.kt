@@ -117,6 +117,11 @@ class Repository(private val db: AppDatabase) {
 
     suspend fun moveDeck(deckId: Long, groupId: Long?) = dao.moveDeck(deckId, groupId)
 
+    suspend fun setTypeAnswer(deckId: Long, on: Boolean) = dao.setTypeAnswer(deckId, on)
+
+    /** Decks em que se digita a resposta no estudo. */
+    suspend fun typeAnswerDecks(): Set<Long> = dao.decks().filter { it.typeAnswer }.map { it.id }.toSet()
+
     /** Move um grupo para dentro de outro (ou para a raiz). Recusa mover para dentro de si mesmo ou de um descendente. */
     suspend fun moveGroup(id: Long, parentId: Long?) {
         if (parentId != null && parentId in descendantIds(dao.groups(), id)) {

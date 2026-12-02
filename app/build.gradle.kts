@@ -85,3 +85,7 @@ dependencies {
     testImplementation(libs.compose.ui.test.junit4)
     debugImplementation(libs.compose.ui.test.manifest)
 }
+
+// O KSP gera o esquema do banco (app/schemas) que os testes de migração leem dos assets de debug:
+// os assets só podem ser juntados depois que o esquema existe.
+tasks.matching { it.name == "mergeDebugAssets" }.configureEach { dependsOn("kspDebugKotlin") }

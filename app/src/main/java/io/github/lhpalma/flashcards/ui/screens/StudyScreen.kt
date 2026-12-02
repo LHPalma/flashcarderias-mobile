@@ -49,6 +49,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
@@ -61,7 +66,10 @@ import io.github.lhpalma.flashcards.core.GRADE_LABEL
 import io.github.lhpalma.flashcards.core.Grade
 import io.github.lhpalma.flashcards.core.LearningMode
 import io.github.lhpalma.flashcards.core.MIN
+import io.github.lhpalma.flashcards.core.AnswerCheck
+import io.github.lhpalma.flashcards.core.DiffKind
 import io.github.lhpalma.flashcards.core.Next
+import io.github.lhpalma.flashcards.core.compareAnswer
 import io.github.lhpalma.flashcards.core.StudyMode
 import io.github.lhpalma.flashcards.core.practiceStep
 import io.github.lhpalma.flashcards.core.buildTree
@@ -76,6 +84,7 @@ import io.github.lhpalma.flashcards.ui.components.IconKey
 import io.github.lhpalma.flashcards.ui.components.Key
 import io.github.lhpalma.flashcards.ui.components.KeyVariant
 import io.github.lhpalma.flashcards.ui.components.Label
+import io.github.lhpalma.flashcards.ui.components.LcdField
 import io.github.lhpalma.flashcards.ui.components.LcdIcons
 import io.github.lhpalma.flashcards.ui.components.Page
 import io.github.lhpalma.flashcards.ui.components.Panel
@@ -105,6 +114,8 @@ data class StudyUi(
     val mode: LearningMode = LearningMode.FAST,
     val studyMode: StudyMode = StudyMode.DUE,
     val tag: String? = null,
+    val typeDecks: Set<Long> = emptySet(), // decks em que se digita a resposta
+    val typed: String = "", // o que foi digitado para a ficha da vez
 ) {
     /**
      * Qual ficha vem agora: uma ficha que você errou (1 min) ou achou difícil (6 min) só volta quando esse
@@ -117,6 +128,9 @@ data class StudyUi(
     val current: Card? get() = (next as? Next.Card)?.let { cards[it.id] }
     val answered: Int get() = tally.values.sum()
     val practice: Boolean get() = studyMode.practice
+
+    /** A ficha da vez pede para digitar a resposta antes de virar? */
+    val typing: Boolean get() = current?.deckId?.let { it in typeDecks } == true
 
     /** "ESTUDANDO", "REVISÃO RÁPIDA · #VERBOS"... */
     val eyebrow: String get() = studyMode.label + (tag?.let { " · #$it" } ?: "")
@@ -170,6 +184,7 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
                 it.copy(
                     title = title, loading = false, queue = queue.map { c -> c.id }, cards = queue.associateBy { c -> c.id },
                     total = queue.size, now = now, mode = repo.settings().learningMode, studyMode = studyMode, tag = tag,
+                    typeDecks = repo.typeAnswerDecks(),
                 )
             }
         }
@@ -179,6 +194,8 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
     }
 
     fun flip() = ui.update { if (it.current != null) it.copy(flipped = true) else it }
+
+    fun type(text: String) = ui.update { it.copy(typed = text) }
 
     fun studyAhead() = ui.update { it.copy(ahead = true, now = System.currentTimeMillis()) }
 
@@ -206,6 +223,7 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
                         missed = if (g == 1 && updated.id !in s.missed) s.missed + updated.id else s.missed,
                         flipped = false,
                         ahead = false,
+                        typed = "",
                         now = System.currentTimeMillis(),
                     )
                 }
@@ -224,6 +242,7 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
             tally = s.tally + (g to (s.tally.getValue(g) + 1)),
             missed = if (!correct && id !in s.missed) s.missed + id else s.missed,
             flipped = false,
+            typed = "",
         )
     }
 }
@@ -320,7 +339,9 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
     val lcd = LocalLcd.current
     val haptics = LocalHapticFeedback.current
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    // Volta o foco para a tela ao virar a ficha (o campo de resposta some), para as teclas 1 a 4 funcionarem.
+    LaunchedEffect(ui.flipped) { if (!ui.typing || ui.flipped) runCatching { focus.requestFocus() } }
+    val check = remember(current.id, ui.flipped, ui.typing) { if (ui.typing && ui.flipped) compareAnswer(ui.typed, current.back) else null }
 
     val labels = remember(current, ui.flipped, ui.mode) { previewLabels(current.srs, System.currentTimeMillis(), ui.mode) }
     val remaining = ui.queue.mapNotNull { ui.cards[it]?.state }
@@ -343,6 +364,7 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
             // Teclado físico (Chromebook, tablet com teclado): espaço/Enter mostra a resposta, 1 a 4 respondem.
             .onKeyEvent { e ->
                 if (e.type != KeyEventType.KeyUp) return@onKeyEvent false
+                if (ui.typing && !ui.flipped) return@onKeyEvent false // digitando: as teclas são do campo
                 when (e.key) {
                     HwKey.Spacebar, HwKey.Enter, HwKey.NumPadEnter -> { vm.flip(); true }
                     HwKey.One, HwKey.NumPad1 -> { if (ui.flipped) grade(1); true }
@@ -356,7 +378,14 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
         Page(
             eyebrow = ui.eyebrow, title = ui.title, small = true, actions = leave, scroll = false,
             bottom = {
-                if (!ui.flipped) {
+                if (!ui.flipped && ui.typing) {
+                    LcdField(
+                        "Sua resposta", ui.typed, vm::type, showLabel = false, placeholder = "> DIGITE A RESPOSTA_",
+                        style = Type.mono(18.sp, 0.04.em), capitalization = KeyboardCapitalization.None,
+                        autoFocus = true, onDone = vm::flip,
+                    )
+                    Key("▶ Conferir", vm::flip, variant = KeyVariant.BAR)
+                } else if (!ui.flipped) {
                     Key("▶ Mostrar resposta", vm::flip, variant = KeyVariant.BAR)
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -405,7 +434,7 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
                             CompositionLocalProvider(LocalContentColor provides lcd.pt) {
                                 FaceHeader("Frente", tag, lcd.pm)
                                 CardText(current.front, 38.sp)
-                                Text("TOQUE PARA VER A RESPOSTA █", style = Type.mono(13.sp, 0.12.em), color = lcd.pm)
+                                Text(if (ui.typing) "DIGITE A RESPOSTA ABAIXO █" else "TOQUE PARA VER A RESPOSTA █", style = Type.mono(13.sp, 0.12.em), color = lcd.pm)
                             }
                         }
                     } else {
@@ -420,6 +449,7 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
                                 FaceHeader("Verso", tag, lcd.panel)
                                 Column {
                                     Text("> ${current.front}".up(), style = Type.mono(13.sp, 0.06.em), modifier = Modifier.padding(bottom = 12.dp))
+                                    if (check != null) TypedCheck(check, ui.typed.isBlank())
                                     CardText(current.back, 28.sp)
                                     if (current.explanation.isNotBlank()) Explanation(current.explanation)
                                 }
@@ -453,6 +483,36 @@ private fun FaceHeader(side: String, tag: String, color: androidx.compose.ui.gra
     Row(Modifier.fillMaxWidth()) {
         Text(side.up(), style = Type.mono(12.sp, 0.16.em), color = color, modifier = Modifier.weight(1f))
         Text(tag.up(), style = Type.mono(12.sp, 0.16.em), color = color)
+    }
+}
+
+/**
+ * O que você digitou, comparado com a resposta: trechos iguais normais, os que sobraram riscados e os que
+ * faltaram em destaque (invertidos, escuro sobre claro).
+ */
+@Composable
+private fun TypedCheck(check: AnswerCheck, empty: Boolean) {
+    val lcd = LocalLcd.current
+    val text = buildAnnotatedString {
+        for (p in check.parts) {
+            val style = when (p.kind) {
+                DiffKind.SAME -> SpanStyle()
+                DiffKind.EXTRA -> SpanStyle(textDecoration = TextDecoration.LineThrough, color = lcd.panel.copy(alpha = 0.55f))
+                DiffKind.MISSING -> SpanStyle(background = lcd.panel, color = lcd.back)
+            }
+            withStyle(style) { append(p.text) }
+        }
+    }
+    Column(Modifier.padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            when {
+                check.correct -> "SUA RESPOSTA · ✓ CERTO"
+                empty -> "SUA RESPOSTA · (EM BRANCO)"
+                else -> "SUA RESPOSTA · ✗ DIFERENTE"
+            },
+            style = Type.mono(11.sp, 0.16.em),
+        )
+        if (!empty) Text(text, style = Type.mono(18.sp))
     }
 }
 

@@ -21,6 +21,9 @@ data class Deck(
     val name: String,
     val createdAt: Long,
     val groupId: Long? = null, // sem grupo = fica solto na tela inicial
+    /** No estudo, digitar a resposta antes de virar a ficha. */
+    @ColumnInfo(defaultValue = "0")
+    val typeAnswer: Boolean = false,
 )
 
 /** Grupo de decks. Pode ficar dentro de outro grupo ([parentId]). */

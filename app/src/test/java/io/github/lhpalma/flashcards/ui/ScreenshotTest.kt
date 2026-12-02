@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
 import androidx.activity.ComponentActivity
@@ -92,6 +93,7 @@ class ScreenshotTest {
             val why = if (it.first == "the bread") "Incontável em inglês: \"a piece of bread\", nunca \"a bread\"." else ""
             ParsedCard(it.first, it.second, listOf("vocabulário"), why)
         }).deckId
+        app.repo.setTypeAnswer(en, true) // o deck de inglês pede para digitar a resposta
         repo.importDeck(
             listOf("Idiomas", "Francês"),
             listOf(ParsedCard("bonjour", "olá", listOf("saudações")), ParsedCard("merci", "obrigado", listOf("saudações"))),
@@ -148,15 +150,16 @@ class ScreenshotTest {
         rule.onNodeWithText("CANCELAR").performClick()
 
         rule.onNodeWithText("▶ ESTUDAR TUDO", substring = true).performClick()
-        waitText("TOQUE PARA VER A RESPOSTA")
+        waitText("FRENTE")
+        rule.onNodeWithContentDescription("Sua resposta").performTextInput("a pao")
         shot("03-study-front")
-        rule.onNodeWithText("▶ MOSTRAR RESPOSTA").performClick()
+        rule.onNodeWithText("▶ CONFERIR").performClick()
         rule.mainClock.advanceTimeBy(800)
         waitText("QUÃO BEM VOCÊ LEMBROU")
         shot("04-study-back")
         rule.onNodeWithContentDescription("Bom", substring = true).performClick()
         rule.mainClock.advanceTimeBy(800)
-        waitText("TOQUE PARA VER A RESPOSTA")
+        waitText("FRENTE")
         rule.onNodeWithContentDescription("Sair do estudo").performClick()
 
         waitDesc("Abrir deck Inglês")
@@ -169,8 +172,9 @@ class ScreenshotTest {
         waitText("REVISÃO RÁPIDA")
         shot("05b-custom-study")
         rule.onNodeWithText("▶ REVISÃO RÁPIDA").performClick()
-        waitText("TOQUE PARA VER A RESPOSTA")
-        rule.onNodeWithText("▶ MOSTRAR RESPOSTA").performClick()
+        waitText("FRENTE")
+        rule.onNodeWithContentDescription("Sua resposta").performTextInput("o pao")
+        rule.onNodeWithText("▶ CONFERIR").performClick()
         rule.mainClock.advanceTimeBy(800)
         waitText("QUÃO BEM VOCÊ LEMBROU")
         shot("05c-cram-back")

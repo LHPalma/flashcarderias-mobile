@@ -63,6 +63,7 @@ import io.github.lhpalma.flashcards.data.Deck
 import io.github.lhpalma.flashcards.data.DeckCounts
 import io.github.lhpalma.flashcards.data.Group
 import io.github.lhpalma.flashcards.ui.components.Chip
+import io.github.lhpalma.flashcards.ui.components.Choice
 import io.github.lhpalma.flashcards.ui.components.ConfirmDialog
 import io.github.lhpalma.flashcards.ui.components.DialogTitle
 import io.github.lhpalma.flashcards.ui.components.EmptyText
@@ -114,6 +115,7 @@ class DeckViewModel(private val app: FlashcardsApp, private val deckId: Long) : 
     fun deleteCard(id: Long) = viewModelScope.launch { repo.deleteCard(id) }
     fun rename(name: String) = viewModelScope.launch { repo.renameDeck(deckId, name) }
     fun move(groupId: Long?) = viewModelScope.launch { repo.moveDeck(deckId, groupId) }
+    fun setTypeAnswer(on: Boolean) = viewModelScope.launch { repo.setTypeAnswer(deckId, on) }
 
     fun importTxt(uri: Uri) = viewModelScope.launch {
         val name = app.files.displayName(uri)
@@ -315,6 +317,7 @@ fun DeckScreen(deckId: Long, onBack: () -> Unit, study: (String) -> Unit) {
             groups = ui.groups,
             onRename = vm::rename,
             onMove = vm::move,
+            onTypeAnswer = vm::setTypeAnswer,
             onImport = vm::importTxt,
             onExport = vm::exportTxt,
             onDelete = { vm.deleteDeck(onBack) },
@@ -433,6 +436,7 @@ private fun DeckMenu(
     groups: List<Group>,
     onRename: (String) -> Unit,
     onMove: (Long?) -> Unit,
+    onTypeAnswer: (Boolean) -> Unit,
     onImport: (Uri) -> Unit,
     onExport: (Uri) -> Unit,
     onDelete: () -> Unit,
@@ -453,6 +457,14 @@ private fun DeckMenu(
             }
         }
         GroupSelect("Grupo", groups, deck.groupId, onMove)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            FieldLabel("No estudo")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Choice("Só virar", !deck.typeAnswer, { onTypeAnswer(false) }, Modifier.weight(1f))
+                Choice("Digitar", deck.typeAnswer, { onTypeAnswer(true) }, Modifier.weight(1f))
+            }
+            Hint("Digitar: você escreve a resposta antes de ver o verso, e o app mostra as diferenças (sem contar maiúsculas e acentos).")
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Key("Importar .txt", { pick.launch(TXT_TYPES) }, Modifier.weight(1f), KeyVariant.OUTLINE)
             Key("Exportar .txt", { create.launch("${slug(deck.name)}.txt") }, Modifier.weight(1f), KeyVariant.OUTLINE)

@@ -46,6 +46,9 @@ interface FlashDao {
     @Query("UPDATE decks SET name = :name WHERE id = :id")
     suspend fun renameDeck(id: Long, name: String)
 
+    @Query("UPDATE decks SET typeAnswer = :on WHERE id = :id")
+    suspend fun setTypeAnswer(id: Long, on: Boolean)
+
     @Query("UPDATE decks SET groupId = :groupId WHERE id = :id")
     suspend fun moveDeck(id: Long, groupId: Long?)
 
