@@ -35,13 +35,16 @@ O teste `ScreenshotTest` percorre o app com dados de exemplo e salva uma imagem 
   - **Estudo personalizado** (no deck): só uma tag, só as que você errou hoje ou uma revisão rápida de tudo. As duas últimas são treino e não mudam o agendamento.
   - **Fichas problemáticas:** o deck avisa quais foram erradas 6 vezes ou mais e lista só elas, para reescrever.
   - **Decks intercalados:** no "Estudar tudo" e no estudo de grupo, as fichas vêm em rodízio entre os decks (`core/Queue.kt`).
+  - **Lacunas (cloze):** um texto com trechos escondidos (`{{assim}}` ou `{{c1::resposta::dica}}`, como no Anki); cada lacuna vira uma ficha (`core/Notes.kt`).
+  - **Ficha invertida:** opção do editor que cria também a ficha verso → frente.
+  - **Fichas irmãs:** a invertida e as outras lacunas de um texto ficam para outro dia, para uma não entregar a resposta da outra (ajuste "Fichas da mesma nota").
   - **Lembrete diário:** notificação no horário escolhido, quando há fichas para revisar (`reminder/`).
 - **Extras nativos:** vibração leve ao responder e atalhos de teclado físico no estudo (espaço ou Enter vira a ficha, 1 a 4 respondem).
 
 ## Organização
 
 - `core/`: lógica pura, sem Android, com testes em `src/test/.../core`.
-- `data/`: entidades e consultas do Room (`Entities.kt`, `Dao.kt`) e o `Repository.kt`. As entidades também são o formato do backup em JSON, com os mesmos nomes de campo do app web.
+- `data/`: entidades e consultas do Room (`Entities.kt`, `Dao.kt`) e o `Repository.kt`. As entidades também são o formato do backup em JSON, com os mesmos nomes de campo do app web. Uma **nota** (lacunas, invertida) gera várias fichas; as fichas guardam frente e verso já prontos, então o app web consegue estudá-las como fichas comuns.
 - `reminder/`: lembrete diário (WorkManager e notificação).
 - `ui/`: tema LCD (`theme/`), peças repetidas (`components/`: teclas, painéis, números de LCD, janelas) e as telas (`screens/`), cada uma com seu ViewModel.
 
