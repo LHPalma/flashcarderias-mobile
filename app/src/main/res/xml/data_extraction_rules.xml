@@ -4,9 +4,12 @@
     <cloud-backup>
         <include domain="database" path="." />
         <include domain="sharedpref" path="." />
+        <!-- A chave da API fica só neste aparelho. -->
+        <exclude domain="sharedpref" path="fc_secret.xml" />
     </cloud-backup>
     <device-transfer>
         <include domain="database" path="." />
         <include domain="sharedpref" path="." />
+        <exclude domain="sharedpref" path="fc_secret.xml" />
     </device-transfer>
 </data-extraction-rules>

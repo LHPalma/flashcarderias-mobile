@@ -36,6 +36,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
@@ -55,6 +56,7 @@ import io.github.lhpalma.flashcards.ui.components.Choice
 import io.github.lhpalma.flashcards.ui.components.ConfirmDialog
 import io.github.lhpalma.flashcards.ui.components.Hint
 import io.github.lhpalma.flashcards.ui.components.Key
+import io.github.lhpalma.flashcards.ui.components.LcdField
 import io.github.lhpalma.flashcards.ui.components.KeyVariant
 import io.github.lhpalma.flashcards.ui.components.Label
 import io.github.lhpalma.flashcards.ui.components.OutlineBox
@@ -76,6 +78,12 @@ class SettingsViewModel(private val app: FlashcardsApp) : ViewModel() {
     val settings = repo.observeSettings().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), Settings())
     val backup = repo.observeBackupState().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BackupState())
     val dbBytes = MutableStateFlow(app.files.databaseBytes())
+    val apiKey = app.secrets.apiKey
+
+    fun setApiKey(key: String?) {
+        app.secrets.setApiKey(key)
+        status.value = if (key.isNullOrBlank()) "Chave da API removida deste aparelho." else "Chave da API salva neste aparelho."
+    }
 
     fun update(transform: (Settings) -> Settings) = viewModelScope.launch { repo.updateSettings(transform) }
 
@@ -232,6 +240,8 @@ fun SettingsScreen(onBack: () -> Unit) {
             Hint("Avisa no horário escolhido quando há fichas para revisar. Se você já estudou tudo, não avisa.")
         }
 
+        ApiKeyBox(vm)
+
         OutlineBox(gap = 10.dp) {
             Label("Seus dados", heading = true)
             Hint("Tudo fica salvo neste aparelho. Faça backup para levar a outro celular, ou para o app web, e para se proteger se o aparelho for perdido.")
@@ -260,6 +270,37 @@ fun SettingsScreen(onBack: () -> Unit) {
             confirmLabel = "Restaurar",
             onConfirm = { vm.restore(uri) },
             onDismiss = { pendingRestore = null },
+        )
+    }
+}
+
+/** Chave da API da Anthropic, para gerar fichas com IA. Fica só neste aparelho. */
+@Composable
+private fun ApiKeyBox(vm: SettingsViewModel) {
+    val key by vm.apiKey.collectAsStateWithLifecycle()
+    var draft by remember { mutableStateOf("") }
+    OutlineBox(gap = 10.dp) {
+        Label("Gerar fichas com IA", heading = true)
+        val saved = key
+        if (saved != null) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("CHAVE …${saved.takeLast(4)}", style = Type.lcd(24.sp), modifier = Modifier.weight(1f))
+                Key("Remover", { vm.setApiKey(null) }, variant = KeyVariant.OUTLINE)
+            }
+        } else {
+            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LcdField(
+                    "Chave da API da Anthropic", draft, { draft = it }, Modifier.weight(1f), style = Type.mono(16.sp),
+                    placeholder = "sk-ant-…", capitalization = KeyboardCapitalization.None, secret = true,
+                    onDone = { if (draft.isNotBlank()) { vm.setApiKey(draft); draft = "" } },
+                )
+                Key("Salvar", { vm.setApiKey(draft); draft = "" }, enabled = draft.isNotBlank())
+            }
+        }
+        Hint(
+            "No deck, \"Gerar com IA\" cria fichas a partir de um texto ou PDF usando o Claude, da Anthropic. Crie a chave em " +
+                "console.anthropic.com. O material só é enviado quando você pede, e o uso é cobrado na sua conta. A chave fica " +
+                "só neste aparelho: não entra no backup.",
         )
     }
 }

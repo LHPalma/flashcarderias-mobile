@@ -42,7 +42,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
@@ -114,6 +116,7 @@ fun LcdField(
     autoFocus: Boolean = false,
     showLabel: Boolean = true,
     capitalization: KeyboardCapitalization = KeyboardCapitalization.Sentences,
+    secret: Boolean = false, // esconde o texto (chave da API)
     onDone: (() -> Unit)? = null,
 ) {
     val lcd = LocalLcd.current
@@ -133,6 +136,7 @@ fun LcdField(
                 imeAction = if (singleLine) ImeAction.Done else ImeAction.Default,
             ),
             keyboardActions = KeyboardActions(onDone = { onDone?.invoke() }),
+            visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRequester(focus)

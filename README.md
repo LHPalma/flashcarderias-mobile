@@ -42,6 +42,7 @@ O teste `ScreenshotTest` percorre o app com dados de exemplo e salva uma imagem 
   - **"Acertei, mas chutei":** um acerto de chute agenda como Difícil e não conta como lembrar na retenção.
   - **Modo prova:** com a data da prova num deck, os intervalos apertam para tudo ser revisto antes dela e as novas são distribuídas pelos dias que faltam (`core/Exam.kt`).
   - **FSRS (opcional):** o algoritmo do Anki moderno, com meta de retenção ajustável; ao ligar, as fichas são calibradas pelo histórico (`core/Fsrs.kt`).
+  - **Gerar fichas com IA (opcional):** no deck, "Gerar com IA" cria sugestões a partir de um texto colado ou de um PDF, usando o Claude (API da Anthropic) com a sua chave, informada nos Ajustes. Você revisa cada sugestão antes de salvar. A chave fica só no aparelho (fora dos backups), e o material só é enviado quando você toca em Gerar (`ai/CardGenerator.kt`).
   - **Lembrete diário:** notificação no horário escolhido, quando há fichas para revisar (`reminder/`).
 - **Extras nativos:** vibração leve ao responder e atalhos de teclado físico no estudo (espaço ou Enter vira a ficha, 1 a 4 respondem).
 
@@ -50,6 +51,7 @@ O teste `ScreenshotTest` percorre o app com dados de exemplo e salva uma imagem 
 - `core/`: lógica pura, sem Android, com testes em `src/test/.../core`.
 - `data/`: entidades e consultas do Room (`Entities.kt`, `Dao.kt`) e o `Repository.kt`. As entidades também são o formato do backup em JSON, com os mesmos nomes de campo do app web. Uma **nota** (lacunas, invertida) gera várias fichas; as fichas guardam frente e verso já prontos, então o app web consegue estudá-las como fichas comuns.
 - `reminder/`: lembrete diário (WorkManager e notificação).
+- `ai/`: geração de fichas com o SDK Java oficial da Anthropic (modelo Claude Opus 5.5, saída estruturada em JSON, fallback no servidor se o modelo recusar). Os testes usam um servidor falso no lugar da API.
 - `ui/`: tema LCD (`theme/`), peças repetidas (`components/`: teclas, painéis, números de LCD, janelas) e as telas (`screens/`), cada uma com seu ViewModel.
 
 As fontes (VT323, Share Tech Mono e Doto) estão em `app/src/main/res/font/`, sob a licença SIL Open Font License (`fonts-OFL.txt`).

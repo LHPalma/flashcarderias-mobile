@@ -9,6 +9,8 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.hasText
@@ -197,10 +199,39 @@ class ScreenshotTest {
         waitText("DISTRIBUIÇÃO POR ESTÁGIO")
         check(runBlocking { app.db.dao().allCards().associate { it.id to it.due } } == before) { "a revisão rápida mudou o agendamento" }
 
+        // Gerar fichas com IA, com um servidor falso no lugar da API (nenhuma chamada real, nenhuma chave real).
+        val api = okhttp3.mockwebserver.MockWebServer().apply { start() }
+        app.generator = io.github.lhpalma.flashcards.ai.CardGenerator(api.url("/").toString().trimEnd('/'))
+        app.secrets.setApiKey("sk-ant-api03-teste")
+        val cardsJson = """{"cards":[
+            {"type":"basic","front":"What does 'to wonder' mean?","back":"perguntar-se","explanation":"Usado para dúvidas internas: I wonder why.","tags":["verbos"]},
+            {"type":"cloze","front":"{{c1::Although}} it rained, we went out.","back":"","explanation":"Although = embora, antes da oração.","tags":["conectivos"]},
+            {"type":"basic","front":"Translate: the fog","back":"a neblina","explanation":"","tags":["natureza"]}
+        ]}"""
+        api.enqueue(
+            okhttp3.mockwebserver.MockResponse().setHeader("content-type", "application/json").setBody(
+                """{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":${kotlinx.serialization.json.JsonPrimitive(cardsJson)}}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":20}}""",
+            ),
+        )
+        rule.onNodeWithText("GERAR COM IA").performClick()
+        waitText("COLAR TEXTO")
+        rule.onNodeWithContentDescription("Material").performTextInput("Although it rained, we went out. I wonder why the fog was so thick.")
+        shot("05d-generate")
+        rule.onNodeWithText("▶ GERAR FICHAS").performClick()
+        rule.waitUntil(20_000) { rule.onAllNodesWithText("SALVAR", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("TRANSLATE: THE FOG").performClick() // descarta uma
+        shot("05e-generate-review")
+        rule.onNodeWithText("SALVAR 2 FICHAS").performClick()
+        waitText("fichas geradas com IA")
+        api.shutdown()
+        shot("05f-deck-after-generate")
+
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("THE BREAD"))
         rule.onNodeWithText("THE BREAD").performClick()
         waitText("EDITAR FICHA")
         shot("06-card-editor")
         rule.onNodeWithText("CANCELAR").performClick()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("[+] NOVA FICHA"))
         rule.onNodeWithText("[+] NOVA FICHA").performClick()
         waitText("NOVA FICHA")
         rule.onNodeWithText("LACUNAS").performClick()

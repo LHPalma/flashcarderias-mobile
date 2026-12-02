@@ -192,10 +192,23 @@ private fun stateLabel(c: Card, now: Long): String = when (c.state) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun DeckScreen(deckId: Long, onBack: () -> Unit, study: (String) -> Unit) {
+fun DeckScreen(
+    deckId: Long,
+    onBack: () -> Unit,
+    study: (String) -> Unit,
+    generate: () -> Unit = {},
+    generated: Int = 0,
+    onGeneratedShown: () -> Unit = {},
+) {
     val vm = appViewModel(key = "deck-$deckId") { DeckViewModel(it, deckId) }
     val ui by vm.ui.collectAsStateWithLifecycle()
     val status by vm.status.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(generated) {
+        if (generated > 0) {
+            vm.status.value = if (generated == 1) "1 ficha gerada com IA entrou no deck." else "$generated fichas geradas com IA entraram no deck."
+            onGeneratedShown()
+        }
+    }
     val lcd = LocalLcd.current
     var query by rememberSaveable { mutableStateOf("") }
     var tag by rememberSaveable { mutableStateOf<String?>(null) }
@@ -280,9 +293,10 @@ fun DeckScreen(deckId: Long, onBack: () -> Unit, study: (String) -> Unit) {
                     Key("[+] Nova ficha", { editing = null; editorOpen = true }, Modifier.weight(1f), KeyVariant.OUTLINE)
                 }
             }
-            if (all.isNotEmpty()) {
-                item(key = "custom") {
-                    Key("Estudo personalizado", { customStudy = true }, Modifier.fillMaxWidth(), KeyVariant.OUTLINE)
+            item(key = "custom") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (all.isNotEmpty()) Key("Estudo personalizado", { customStudy = true }, Modifier.weight(1f), KeyVariant.OUTLINE, compact = true)
+                    Key("Gerar com IA", generate, Modifier.weight(1f), KeyVariant.OUTLINE, compact = true)
                 }
             }
             deck.examDate?.let { exam ->
