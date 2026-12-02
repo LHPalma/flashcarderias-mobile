@@ -37,11 +37,13 @@ android {
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        // O Robolectric carrega uma biblioteca nativa (gráficos e SQLite): o Java 25 pede essa permissão explícita.
+        unitTests.all { it.jvmArgs("--enable-native-access=ALL-UNNAMED") }
     }
 
     // Os esquemas exportados do Room viram assets do build de debug (o Robolectric lê os assets do app, não os do
     // teste), para testar as migrações do banco. O APK de release não leva esses arquivos.
-    sourceSets.getByName("debug").assets.srcDir("$projectDir/schemas")
+    sourceSets.getByName("debug").assets.directories.add("$projectDir/schemas")
 }
 
 ksp {

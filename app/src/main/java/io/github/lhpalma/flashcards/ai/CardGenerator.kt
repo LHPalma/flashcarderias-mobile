@@ -88,7 +88,7 @@ class CardGenerator(private val baseUrl: String? = null) {
         } catch (e: InternalServerException) {
             Outcome.Failed("O serviço está instável agora. Tente de novo em instantes.")
         } catch (e: AnthropicServiceException) {
-            val billing = e.errorType().map { it.toString().contains("billing", ignoreCase = true) }.orElse(false)
+            val billing = e.type().map { it.toString().contains("billing", ignoreCase = true) }.orElse(false)
             Outcome.Failed(if (billing) "Sem créditos na conta da Anthropic." else "Erro da API (${e.statusCode()}): ${e.message}")
         } catch (e: AnthropicIoException) {
             Outcome.Failed("Sem conexão com a API. Confira a internet e tente de novo.")
