@@ -259,6 +259,32 @@ class RepositoryTest {
         assertTrue(log.guessed)
     }
 
+    @Test fun `modo prova espalha revisoes, limita prazos e aumenta as novas`() = runBlocking {
+        repo.saveSettings(Settings(newPerDay = 2))
+        val deck = repo.importDeck(listOf("D"), cards(30)).deckId
+        val now = System.currentTimeMillis()
+        val exam = addDays(now, 10) + 9 * 3_600_000L
+        val examDay = io.github.lhpalma.flashcards.core.startOfDay(exam)
+        val (r1, r2) = dao.cardsOfDeck(deck).sortedBy { it.id }
+        dao.updateCard(r1.copy(state = CardState.REVIEW, interval = 40, due = addDays(now, 40)))
+        dao.updateCard(r2.copy(state = CardState.REVIEW, interval = 3, due = addDays(now, 3)))
+
+        repo.setExamDate(deck, exam, now)
+        assertTrue(dao.card(r1.id)!!.due < examDay) // a de depois da prova foi trazida para antes
+        assertEquals(addDays(now, 3), dao.card(r2.id)!!.due) // a que já caía antes não mudou
+
+        // 28 novas em 10 dias: 3 por dia, acima do limite normal de 2.
+        assertEquals(3, repo.observeCounts(flowOf(now)).first().getValue(deck).fresh)
+        assertEquals(3, repo.buildQueue(listOf(deck), now).count { it.state == CardState.NEW })
+
+        // Resposta "Fácil" numa revisão longa: o prazo fica antes da prova.
+        val graded = repo.gradeCard(r2.id, 4, now)
+        assertTrue(graded.due < examDay)
+
+        repo.setExamDate(deck, null, now)
+        assertNull(dao.deck(deck)!!.examDate)
+    }
+
     @Test fun `contagens separam as fichas em espera e guardam a primeira a voltar`() = runBlocking {
         val deck = repo.importDeck(listOf("D"), cards(3)).deckId
         val now = System.currentTimeMillis()

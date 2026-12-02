@@ -29,7 +29,7 @@ class MigrationTest {
             close()
         }
         // Valida o esquema final contra o esperado pelo Room e confere os dados.
-        helper.runMigrationsAndValidate(name, 6, true, *AppDatabase.MIGRATIONS).close()
+        helper.runMigrationsAndValidate(name, 7, true, *AppDatabase.MIGRATIONS).close()
 
         val db = Room.databaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java, name)
             .addMigrations(*AppDatabase.MIGRATIONS)

@@ -12,7 +12,10 @@ import io.github.lhpalma.flashcards.core.normalizeCloze
 import io.github.lhpalma.flashcards.core.noteFaces
 import io.github.lhpalma.flashcards.core.ParsedCard
 import io.github.lhpalma.flashcards.core.SNOOZE_DAYS
+import io.github.lhpalma.flashcards.core.capForExam
 import io.github.lhpalma.flashcards.core.descendantIds
+import io.github.lhpalma.flashcards.core.examNewBudget
+import io.github.lhpalma.flashcards.core.spreadBeforeExam
 import io.github.lhpalma.flashcards.core.effectiveGrade
 import io.github.lhpalma.flashcards.core.interleaveBy
 import io.github.lhpalma.flashcards.core.skipSiblings
@@ -115,19 +118,22 @@ class Repository(private val db: AppDatabase) {
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observeCounts(clock: Flow<Long>): Flow<Map<Long, DeckCounts>> = clock.flatMapLatest { now ->
+        val siblings = combine(dao.observeNoteCards(), dao.observeStudiedSince(startOfDay(now))) { noteCards, studied -> noteCards to studied }
         combine(
             dao.observeDeckCounts(now, endOfDay(now)),
             dao.observeNewStarted(startOfDay(now)),
             observeSettings(),
-            dao.observeNoteCards(),
-            dao.observeStudiedSince(startOfDay(now)),
-        ) { rows, started, settings, noteCards, studied ->
+            siblings,
+            dao.observeDecks(),
+        ) { rows, started, settings, (noteCards, studied), decks ->
             val startedBy = started.associate { it.deckId to it.n }
+            val exams = decks.associate { it.id to it.examDate }
             val buried = if (settings.burySiblings) buriedByDeck(noteCards, studied.toHashSet(), now) else emptyMap()
             rows.associate { r ->
                 val (lessReview, lessNew) = buried[r.deckId] ?: (0 to 0)
                 val row = r.copy(review = r.review - lessReview, fresh = r.fresh - lessNew)
-                r.deckId to row.withBudget(settings.newPerDay - (startedBy[r.deckId] ?: 0))
+                val perDay = examNewBudget(settings.newPerDay, r.fresh, now, exams[r.deckId])
+                r.deckId to row.withBudget(perDay - (startedBy[r.deckId] ?: 0))
             }
         }
     }
@@ -156,6 +162,19 @@ class Repository(private val db: AppDatabase) {
     suspend fun moveDeck(deckId: Long, groupId: Long?) = dao.moveDeck(deckId, groupId)
 
     suspend fun setTypeAnswer(deckId: Long, on: Boolean) = dao.setTypeAnswer(deckId, on)
+
+    /**
+     * Marca (ou tira, com nulo) a data da prova do deck. Ao marcar, as revisões que cairiam no dia da prova ou depois
+     * são espalhadas pelos dias que faltam, para tudo ser revisto antes.
+     */
+    suspend fun setExamDate(deckId: Long, exam: Long?, now: Long = System.currentTimeMillis()) = db.withTransaction {
+        dao.setExamDate(deckId, exam)
+        if (exam != null) {
+            val reviews = dao.cardsOfDeck(deckId).filter { it.state == CardState.REVIEW }
+            val dues = spreadBeforeExam(reviews.map { it.due }, now, exam)
+            reviews.zip(dues).filter { (c, due) -> c.due != due }.forEach { (c, due) -> dao.updateCard(c.copy(due = due)) }
+        }
+    }
 
     /** Decks em que se digita a resposta no estudo. */
     suspend fun typeAnswerDecks(): Set<Long> = dao.decks().filter { it.typeAnswer }.map { it.id }.toSet()
@@ -352,9 +371,12 @@ class Repository(private val db: AppDatabase) {
         fun bury(list: List<Card>) = if (settings.burySiblings) skipSiblings(list, { it.noteId }, seen) else list
         val reviews = bury(all.filter { it.state == CardState.REVIEW && isDue(it, now) }.sortedBy { it.due })
         val startedToday = dao.newStarted(startOfDay(now)).associate { it.deckId to it.n }
+        val exams = dao.decks().associate { it.id to it.examDate }
+        val newLeft = all.filter { it.state == CardState.NEW }.groupingBy { it.deckId }.eachCount()
+        fun perDay(deckId: Long) = examNewBudget(settings.newPerDay, newLeft[deckId] ?: 0, now, exams[deckId])
         val fresh = bury(all.filter { it.state == CardState.NEW }.sortedBy { it.id })
             .groupBy { it.deckId }
-            .mapValues { (deckId, list) -> list.take(maxOf(0, settings.newPerDay - (startedToday[deckId] ?: 0))) }
+            .mapValues { (deckId, list) -> list.take(maxOf(0, perDay(deckId) - (startedToday[deckId] ?: 0))) }
             .values.flatten()
         return learning + interleaveBy(reviews) { it.deckId } + interleaveBy(fresh) { it.deckId }
     }
@@ -380,7 +402,11 @@ class Repository(private val db: AppDatabase) {
         val mode = settings().learningMode
         return db.withTransaction {
             val card = dao.card(cardId) ?: throw IllegalStateException("Cartão não encontrado")
-            val next = card.withSrs(schedule(card.srs, effectiveGrade(grade, guessed), now, mode))
+            val scheduled = schedule(card.srs, effectiveGrade(grade, guessed), now, mode)
+            // Modo prova: a próxima revisão não pode passar da prova.
+            val exam = dao.deck(card.deckId)?.examDate
+            val capped = if (scheduled.state == CardState.REVIEW) scheduled.copy(due = capForExam(scheduled.due, now, exam)) else scheduled
+            val next = card.withSrs(capped)
             dao.updateCard(next)
             dao.insertReview(
                 ReviewLog(cardId = cardId, deckId = card.deckId, ts = now, grade = grade, wasNew = card.state == CardState.NEW, durationMs = durationMs, guessed = guessed),

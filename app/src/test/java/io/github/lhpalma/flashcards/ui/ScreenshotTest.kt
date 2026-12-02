@@ -140,6 +140,7 @@ class ScreenshotTest {
         }
         dao.insertReviews(logs)
         repo.markBackup(now - 2 * DAY_MS)
+        repo.setExamDate(en, addDays(now, 9) + 9 * 3_600_000L, now) // prova de inglês daqui a 9 dias
     }
 
     @Test

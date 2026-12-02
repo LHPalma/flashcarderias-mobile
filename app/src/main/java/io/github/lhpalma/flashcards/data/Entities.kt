@@ -25,6 +25,8 @@ data class Deck(
     /** No estudo, digitar a resposta antes de virar a ficha. */
     @ColumnInfo(defaultValue = "0")
     val typeAnswer: Boolean = false,
+    /** Data da prova (modo prova): até lá, tudo é revisto antes dela. Nula = sem prova. */
+    val examDate: Long? = null,
 )
 
 /** Grupo de decks. Pode ficar dentro de outro grupo ([parentId]). */

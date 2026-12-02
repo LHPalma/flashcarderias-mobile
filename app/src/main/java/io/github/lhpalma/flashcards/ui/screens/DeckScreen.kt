@@ -1,6 +1,8 @@
 package io.github.lhpalma.flashcards.ui.screens
 
+import android.app.DatePickerDialog
 import android.net.Uri
+import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -49,7 +51,13 @@ import io.github.lhpalma.flashcards.clock
 import io.github.lhpalma.flashcards.core.CardState
 import io.github.lhpalma.flashcards.core.endOfDay
 import io.github.lhpalma.flashcards.core.formatDue
+import io.github.lhpalma.flashcards.core.DAY_MS
 import io.github.lhpalma.flashcards.core.LEECH_LAPSES
+import io.github.lhpalma.flashcards.core.MONTHS
+import io.github.lhpalma.flashcards.core.WEEKDAYS
+import io.github.lhpalma.flashcards.core.daysUntil
+import io.github.lhpalma.flashcards.core.startOfDay
+import io.github.lhpalma.flashcards.core.weekdayIndex
 import io.github.lhpalma.flashcards.core.NoteType
 import io.github.lhpalma.flashcards.core.clozeNumbers
 import io.github.lhpalma.flashcards.core.normalizeCloze
@@ -85,6 +93,8 @@ import io.github.lhpalma.flashcards.ui.components.LcdField
 import io.github.lhpalma.flashcards.ui.components.LcdValueField
 import io.github.lhpalma.flashcards.ui.components.LcdIcons
 import io.github.lhpalma.flashcards.ui.components.OutlineBox
+import io.github.lhpalma.flashcards.ui.components.Panel
+import io.github.lhpalma.flashcards.ui.components.Seg
 import io.github.lhpalma.flashcards.ui.components.Page
 import io.github.lhpalma.flashcards.ui.components.up
 import io.github.lhpalma.flashcards.ui.theme.LocalLcd
@@ -138,6 +148,7 @@ class DeckViewModel(private val app: FlashcardsApp, private val deckId: Long) : 
     fun rename(name: String) = viewModelScope.launch { repo.renameDeck(deckId, name) }
     fun move(groupId: Long?) = viewModelScope.launch { repo.moveDeck(deckId, groupId) }
     fun setTypeAnswer(on: Boolean) = viewModelScope.launch { repo.setTypeAnswer(deckId, on) }
+    fun setExamDate(date: Long?) = viewModelScope.launch { repo.setExamDate(deckId, date) }
 
     fun importTxt(uri: Uri) = viewModelScope.launch {
         val name = app.files.displayName(uri)
@@ -271,6 +282,9 @@ fun DeckScreen(deckId: Long, onBack: () -> Unit, study: (String) -> Unit) {
                     Key("Estudo personalizado", { customStudy = true }, Modifier.fillMaxWidth(), KeyVariant.OUTLINE)
                 }
             }
+            deck.examDate?.let { exam ->
+                item(key = "exam") { ExamPanel(exam, all, now, onRemove = { vm.setExamDate(null) }) }
+            }
             if (leeches > 0) {
                 item(key = "leeches") {
                     OutlineBox(gap = 10.dp) {
@@ -344,11 +358,48 @@ fun DeckScreen(deckId: Long, onBack: () -> Unit, study: (String) -> Unit) {
             onRename = vm::rename,
             onMove = vm::move,
             onTypeAnswer = vm::setTypeAnswer,
+            onExamDate = vm::setExamDate,
             onImport = vm::importTxt,
             onExport = vm::exportTxt,
             onDelete = { vm.deleteDeck(onBack) },
             onClose = { menu = false },
         )
+    }
+}
+
+/** "SEX 11 DEZ". */
+private fun examLabel(exam: Long): String {
+    val d = java.time.Instant.ofEpochMilli(exam).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+    return "${WEEKDAYS[d.weekdayIndex()]} ${d.dayOfMonth} ${MONTHS[d.monthValue - 1]}"
+}
+
+/** Contagem regressiva da prova e o que falta revisar antes dela. */
+@Composable
+private fun ExamPanel(exam: Long, cards: List<Card>, now: Long, onRemove: () -> Unit) {
+    val left = daysUntil(now, exam)
+    val examDay = startOfDay(exam)
+    val fresh = cards.count { it.state == CardState.NEW }
+    val pending = cards.count { it.state != CardState.NEW && it.due < examDay } // ainda têm uma revisão antes da prova
+    Panel(gap = 10.dp) {
+        Label("Prova · ${examLabel(exam)}", onPanel = true)
+        when {
+            left > 0 -> {
+                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Seg(left, digits = 2, size = 50.sp, onPanel = true)
+                    Label(if (left == 1) "dia: é amanhã" else "dias", onPanel = true, modifier = Modifier.padding(bottom = 8.dp))
+                }
+                Text(
+                    "Faltam $pending ${if (pending == 1) "ficha" else "fichas"} para revisar antes da prova" +
+                        (if (fresh > 0) " e $fresh ${if (fresh == 1) "nova" else "novas"} para ver." else "."),
+                    style = Type.mono(14.sp),
+                )
+            }
+            left == 0 -> Text("A prova é hoje. Boa sorte!", style = Type.mono(14.sp))
+            else -> {
+                Text("A prova já passou: o agendamento normal voltou.", style = Type.mono(14.sp))
+                Key("Tirar a prova", onRemove, variant = KeyVariant.LIT_OUTLINE)
+            }
+        }
     }
 }
 
@@ -534,6 +585,7 @@ private fun DeckMenu(
     onRename: (String) -> Unit,
     onMove: (Long?) -> Unit,
     onTypeAnswer: (Boolean) -> Unit,
+    onExamDate: (Long?) -> Unit,
     onImport: (Uri) -> Unit,
     onExport: (Uri) -> Unit,
     onDelete: () -> Unit,
@@ -561,6 +613,30 @@ private fun DeckMenu(
                 Choice("Digitar", deck.typeAnswer, { onTypeAnswer(true) }, Modifier.weight(1f))
             }
             Hint("Digitar: você escreve a resposta antes de ver o verso, e o app mostra as diferenças (sem contar maiúsculas e acentos).")
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            FieldLabel("Prova")
+            val context = LocalContext.current
+            val pick = {
+                val start = java.time.LocalDate.now().plusDays(if (deck.examDate == null) 7 else 0).let { d ->
+                    deck.examDate?.let { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate() } ?: d
+                }
+                DatePickerDialog(context, { _, y, m, d ->
+                    onExamDate(java.time.LocalDate.of(y, m + 1, d).atTime(9, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli())
+                }, start.year, start.monthValue - 1, start.dayOfMonth).apply {
+                    datePicker.minDate = System.currentTimeMillis() + DAY_MS // a partir de amanhã
+                }.show()
+            }
+            if (deck.examDate == null) {
+                Key("Marcar data da prova", pick, Modifier.fillMaxWidth(), KeyVariant.OUTLINE)
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(examLabel(deck.examDate), style = Type.lcd(24.sp), modifier = Modifier.weight(1f))
+                    Key("Mudar", pick, variant = KeyVariant.OUTLINE)
+                    Key("Tirar", { onExamDate(null) }, variant = KeyVariant.OUTLINE)
+                }
+            }
+            Hint("Até a prova, os intervalos ficam mais curtos para tudo ser revisto antes dela, e as novas são distribuídas pelos dias que faltam.")
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Key("Importar .txt", { pick.launch(TXT_TYPES) }, Modifier.weight(1f), KeyVariant.OUTLINE)
