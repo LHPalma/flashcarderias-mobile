@@ -1,6 +1,5 @@
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
@@ -43,12 +42,6 @@ android {
     // Os esquemas exportados do Room viram assets do build de debug (o Robolectric lê os assets do app, não os do
     // teste), para testar as migrações do banco. O APK de release não leva esses arquivos.
     sourceSets.getByName("debug").assets.srcDir("$projectDir/schemas")
-}
-
-kotlin {
-    compilerOptions {
-        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
-    }
 }
 
 ksp {

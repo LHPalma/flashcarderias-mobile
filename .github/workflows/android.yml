@@ -12,21 +12,21 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 21 # o Robolectric precisa do Java 21 para simular o Android 16 (SDK 36)
-      - uses: gradle/actions/setup-gradle@v4
+          java-version: 25 # LTS atual; o app continua compilado para Java 17, que é o que o Android entende
+      - uses: gradle/actions/setup-gradle@v5
       - name: Testes (lógica, banco e capturas de tela)
         run: ./gradlew testDebugUnitTest
       - name: Gerar o APK
         run: ./gradlew assembleDebug
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: flashcards-apk
           path: app/build/outputs/apk/debug/app-debug.apk
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         if: always()
         with:
           name: capturas-de-tela
