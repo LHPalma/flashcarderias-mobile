@@ -1,0 +1,59 @@
+// Estatísticas para entender o próprio estudo: retenção, previsão de carga e tempo. Lógica pura, sem banco.
+package io.github.lhpalma.flashcards.core
+
+import java.time.Instant
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
+import kotlin.math.roundToInt
+
+/** Uma resposta do histórico, reduzida ao que as estatísticas usam. */
+data class Answer(val cardId: Long, val deckId: Long, val ts: Long, val grade: Int, val wasNew: Boolean)
+
+data class Retention(val passed: Int, val total: Int) {
+    val pct: Int get() = if (total == 0) 0 else (passed * 100.0 / total).roundToInt()
+}
+
+/**
+ * As respostas que medem a retenção de verdade: só fichas já aprendidas (não a primeira vez que a ficha aparece) e
+ * só a primeira resposta do dia de cada ficha. As repetições do mesmo dia (errou e a ficha voltou em 1 min) diriam
+ * mais sobre o aprendizado do que sobre lembrar depois de um tempo.
+ */
+fun retentionAnswers(answers: List<Answer>): List<Answer> =
+    answers.filter { !it.wasNew }
+        .groupBy { it.cardId to dayKey(it.ts) }
+        .map { (_, list) -> list.minBy { it.ts } }
+
+/** "Difícil" conta como acerto (você lembrou, com esforço), como no Anki. */
+private fun passed(a: Answer) = a.grade >= 2
+
+/** Retenção agrupada por uma chave (deck, tag...). Uma resposta pode cair em várias chaves (uma ficha com duas tags). */
+fun retentionBy(answers: List<Answer>, keys: (Answer) -> Collection<String>): Map<String, Retention> {
+    val acc = HashMap<String, IntArray>()
+    for (a in retentionAnswers(answers)) {
+        for (k in keys(a)) {
+            val v = acc.getOrPut(k) { IntArray(2) }
+            if (passed(a)) v[0]++
+            v[1]++
+        }
+    }
+    return acc.mapValues { (_, v) -> Retention(v[0], v[1]) }
+}
+
+/** Mínimo de respostas para uma tag entrar na lista de "mais fracas" (com menos, a porcentagem engana). */
+const val MIN_RETENTION_SAMPLE = 5
+
+/**
+ * Revisões previstas por dia, de hoje até [days] − 1 dias à frente. As atrasadas contam em hoje; as que vencem
+ * depois do período ficam de fora.
+ */
+fun forecast(dues: List<Long>, now: Long, days: Int = 30): IntArray {
+    val out = IntArray(days)
+    val zone = ZoneId.systemDefault()
+    val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    for (due in dues) {
+        val d = ChronoUnit.DAYS.between(today, Instant.ofEpochMilli(due).atZone(zone).toLocalDate()).toInt()
+        val i = maxOf(0, d)
+        if (i < days) out[i]++
+    }
+    return out
+}

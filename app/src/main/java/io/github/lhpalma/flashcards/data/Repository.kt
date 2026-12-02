@@ -105,6 +105,8 @@ class Repository(private val db: AppDatabase) {
     fun observeCardsOfDeck(deckId: Long) = dao.observeCardsOfDeck(deckId)
     fun observeGrades() = dao.observeGrades()
     fun observeMastered() = dao.observeMastered()
+    fun observeAnswersSince(since: Long) = dao.observeAnswersSince(since)
+    fun observeCardInfo() = dao.observeCardInfo()
 
     /**
      * Contagens de todos os decks. [clock] emite a hora atual de tempos em tempos: as fichas em aprendizado

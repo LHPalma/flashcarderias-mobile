@@ -206,6 +206,8 @@ class ScreenshotTest {
         rule.onNodeWithContentDescription("Progresso").performClick()
         waitText("ÚLTIMAS 22 SEMANAS")
         shot("07-progress")
+        rule.onNodeWithText("RETENÇÃO · ÚLTIMOS 30 DIAS").performScrollTo()
+        shot("07b-progress-insights")
         rule.onNodeWithContentDescription("Voltar").performClick()
 
         waitDesc("Configurações")

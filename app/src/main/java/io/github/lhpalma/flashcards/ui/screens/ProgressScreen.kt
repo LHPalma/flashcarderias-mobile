@@ -40,7 +40,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import io.github.lhpalma.flashcards.FlashcardsApp
 import io.github.lhpalma.flashcards.clock
+import io.github.lhpalma.flashcards.core.DAY_MS
 import io.github.lhpalma.flashcards.core.DayStat
+import io.github.lhpalma.flashcards.core.MIN_RETENTION_SAMPLE
+import io.github.lhpalma.flashcards.core.Retention
+import io.github.lhpalma.flashcards.core.retentionBy
+import io.github.lhpalma.flashcards.core.startOfDay
 import io.github.lhpalma.flashcards.core.HeatCell
 import io.github.lhpalma.flashcards.core.MONTHS
 import io.github.lhpalma.flashcards.core.WEEKDAYS
@@ -59,7 +64,9 @@ import io.github.lhpalma.flashcards.ui.components.Seg
 import io.github.lhpalma.flashcards.ui.components.SegBar
 import io.github.lhpalma.flashcards.ui.theme.LocalLcd
 import io.github.lhpalma.flashcards.ui.theme.Type
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -80,8 +87,36 @@ data class ProgressUi(
     val goal: Int = 20,
 )
 
+/** Estatísticas para aprofundar: retenção por deck e por tag. */
+data class Insights(
+    val loaded: Boolean = false,
+    val byDeck: List<Pair<String, Retention>> = emptyList(), // todos os decks com revisões, do mais fraco ao mais forte
+    val byTag: List<Pair<String, Retention>> = emptyList(), // tags com amostra suficiente, da mais fraca à mais forte
+)
+
 class ProgressViewModel(app: FlashcardsApp) : ViewModel() {
     private val repo = app.repo
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val insights = combine(
+        // Últimos 30 dias, contando hoje: a janela anda quando o dia vira.
+        clock(60_000).map { startOfDay(it) - 29 * DAY_MS }.distinctUntilChanged().flatMapLatest { repo.observeAnswersSince(it) },
+        repo.observeDecks(),
+        repo.observeCardInfo(),
+    ) { answers, decks, cards ->
+        val names = decks.associate { it.id.toString() to it.name }
+        val tags = cards.associate { it.id to it.tags }
+        Insights(
+            loaded = true,
+            byDeck = retentionBy(answers) { listOf(it.deckId.toString()) }
+                .mapNotNull { (id, r) -> names[id]?.let { it to r } }
+                .sortedBy { it.second.pct },
+            byTag = retentionBy(answers) { tags[it.cardId].orEmpty() }
+                .filter { it.value.total >= MIN_RETENTION_SAMPLE }
+                .toList()
+                .sortedBy { it.second.pct },
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), Insights())
     // A conta muda quando há revisão nova ou quando o dia vira.
     private val today = clock(60_000).map { dayKey(it) }.distinctUntilChanged()
 
@@ -110,6 +145,7 @@ class ProgressViewModel(app: FlashcardsApp) : ViewModel() {
 fun ProgressScreen(onBack: () -> Unit) {
     val vm = appViewModel { ProgressViewModel(it) }
     val ui by vm.ui.collectAsStateWithLifecycle()
+    val insights by vm.insights.collectAsStateWithLifecycle()
     val lcd = LocalLcd.current
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -177,6 +213,8 @@ fun ProgressScreen(onBack: () -> Unit) {
             StatBox("Melhor dia", ui.bestDay, 3, "fichas em um dia", Modifier.weight(1f))
             StatBox("Dominadas", ui.mastered, 3, "intervalo de 21 d ou mais", Modifier.weight(1f))
         }
+
+        if (insights.loaded) RetentionPanel(insights)
     }
 }
 
@@ -242,6 +280,43 @@ private fun Heatmap(cols: List<List<HeatCell>>, todayKey: String, selected: Stri
                 }
             }
         }
+    }
+}
+
+/**
+ * Retenção real dos últimos 30 dias: de cada deck e das tags com amostra suficiente, da mais fraca para a mais
+ * forte, para mostrar onde vale reforçar.
+ */
+@Composable
+private fun RetentionPanel(insights: Insights) {
+    Panel(gap = 12.dp) {
+        Label("Retenção · últimos 30 dias", onPanel = true, heading = true)
+        if (insights.byDeck.isEmpty()) {
+            Text("Ainda não há revisões de fichas já aprendidas neste período.", style = Type.mono(14.sp), color = LocalLcd.current.pm)
+        } else {
+            Text("Quantas fichas já aprendidas você lembrou na primeira tentativa do dia.", style = Type.mono(13.sp), color = LocalLcd.current.pm)
+            Label("Por deck", onPanel = true)
+            for ((name, r) in insights.byDeck) RetentionRow(name, r)
+            if (insights.byTag.isNotEmpty()) {
+                Label("Por tag · as mais fracas primeiro", onPanel = true)
+                for ((tag, r) in insights.byTag.take(8)) RetentionRow("#$tag", r)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RetentionRow(name: String, r: Retention) {
+    val lcd = LocalLcd.current
+    Column(
+        Modifier.semantics(mergeDescendants = true) { contentDescription = "$name: ${r.pct}% em ${r.total} revisões" },
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(name.uppercase(), style = Type.mono(14.sp, 0.06.em), modifier = Modifier.weight(1f))
+            Text("${r.pct}% · ${r.total}", style = Type.mono(13.sp, 0.06.em), color = lcd.pm)
+        }
+        SegBar(Math.round(r.pct / 10f), lcd.pt, lcd.pt.copy(alpha = 0.2f), height = 8.dp)
     }
 }
 
