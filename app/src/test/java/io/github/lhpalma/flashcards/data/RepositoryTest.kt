@@ -285,6 +285,36 @@ class RepositoryTest {
         assertNull(dao.deck(deck)!!.examDate)
     }
 
+    @Test fun `ligar o FSRS calibra pelo historico e as respostas passam a usar o FSRS`() = runBlocking {
+        val deck = repo.importDeck(listOf("D"), cards(2)).deckId
+        val (a, b) = dao.cardsOfDeck(deck).sortedBy { it.id }
+        val day = DAY_MS
+        val t0 = System.currentTimeMillis() - 10 * day
+        // Histórico no clássico: a ficha a foi estudada 3 vezes; a b nunca.
+        repo.gradeCard(a.id, 3, t0)
+        repo.gradeCard(a.id, 3, t0 + day)
+        repo.gradeCard(a.id, 3, t0 + 4 * day)
+        dao.updateCard(dao.card(a.id)!!.copy(stability = 0.0, difficulty = 0.0)) // como se viesse de antes do FSRS
+        val dueBefore = dao.card(a.id)!!.due
+
+        repo.saveSettings(Settings(algorithm = io.github.lhpalma.flashcards.core.Algorithm.FSRS))
+        assertEquals(1, repo.calibrateFsrs())
+        val calibrated = dao.card(a.id)!!
+        assertTrue(calibrated.stability > 0)
+        assertEquals(dueBefore, calibrated.due) // calibrar não mexe no prazo
+        assertEquals(0.0, dao.card(b.id)!!.stability, 0.0) // nova continua sem memória
+
+        val now = System.currentTimeMillis()
+        val graded = repo.gradeCard(b.id, 3, now)
+        assertEquals(io.github.lhpalma.flashcards.core.Fsrs.interval(io.github.lhpalma.flashcards.core.Fsrs.initialStability(3), 0.9), graded.interval)
+        assertEquals(now, graded.lastReview)
+
+        // Os campos novos vão no backup.
+        val text = repo.encodeBackup(repo.exportBackup())
+        repo.importBackup(repo.decodeBackup(text))
+        assertEquals(calibrated.stability, dao.card(a.id)!!.stability, 1e-9)
+    }
+
     @Test fun `contagens separam as fichas em espera e guardam a primeira a voltar`() = runBlocking {
         val deck = repo.importDeck(listOf("D"), cards(3)).deckId
         val now = System.currentTimeMillis()

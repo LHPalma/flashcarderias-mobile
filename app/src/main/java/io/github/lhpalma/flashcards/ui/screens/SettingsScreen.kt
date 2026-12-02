@@ -15,6 +15,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,6 +43,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import io.github.lhpalma.flashcards.BuildConfig
 import io.github.lhpalma.flashcards.FlashcardsApp
+import io.github.lhpalma.flashcards.core.Algorithm
 import io.github.lhpalma.flashcards.core.LearningMode
 import io.github.lhpalma.flashcards.core.ago
 import io.github.lhpalma.flashcards.core.clockText
@@ -76,6 +78,15 @@ class SettingsViewModel(private val app: FlashcardsApp) : ViewModel() {
     val dbBytes = MutableStateFlow(app.files.databaseBytes())
 
     fun update(transform: (Settings) -> Settings) = viewModelScope.launch { repo.updateSettings(transform) }
+
+    /** Liga ou desliga o FSRS. Ao ligar, calibra as fichas já estudadas a partir do histórico. */
+    fun setAlgorithm(a: Algorithm) = viewModelScope.launch {
+        repo.updateSettings { it.copy(algorithm = a) }
+        if (a == Algorithm.FSRS) {
+            val n = repo.calibrateFsrs()
+            status.value = if (n > 0) "FSRS ligado: $n fichas calibradas pelo seu histórico." else "FSRS ligado."
+        }
+    }
 
     /** Muda o lembrete diário e refaz o agendamento da notificação. */
     fun setReminder(transform: (Settings) -> Settings) = viewModelScope.launch {
@@ -161,6 +172,30 @@ fun SettingsScreen(onBack: () -> Unit) {
                 } else {
                     "Rápido: um Bom já manda a ficha nova para 1 dia. Sessões mais curtas, com menos repetição."
                 },
+            )
+        }
+
+        OutlineBox(gap = 10.dp) {
+            Label("Algoritmo de repetição", heading = true)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Choice("Clássico", s.algorithm == Algorithm.CLASSIC, { vm.setAlgorithm(Algorithm.CLASSIC) }, Modifier.weight(1f))
+                Choice("FSRS", s.algorithm == Algorithm.FSRS, { vm.setAlgorithm(Algorithm.FSRS) }, Modifier.weight(1f))
+            }
+            if (s.algorithm == Algorithm.FSRS) {
+                val pct = Math.round(s.retention * 100).toInt()
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Label("Meta de retenção")
+                        Seg("$pct%", digits = 0, size = 46.sp)
+                    }
+                    Key("−", { vm.update { it.copy(retention = ((pct - 1).coerceAtLeast(70)) / 100.0) } }, variant = KeyVariant.OUTLINE, enabled = pct > 70, contentDescription = "Diminuir a meta de retenção")
+                    Key("+", { vm.update { it.copy(retention = ((pct + 1).coerceAtMost(97)) / 100.0) } }, variant = KeyVariant.OUTLINE, enabled = pct < 97, contentDescription = "Aumentar a meta de retenção")
+                }
+                Hint("A chance de lembrar que cada revisão mira. Mais alta: revisões mais frequentes. Mais baixa: menos revisões, mais esquecimentos. 90% é um bom começo.")
+            }
+            Hint(
+                if (s.algorithm == Algorithm.FSRS) "FSRS: o algoritmo do Anki moderno. Estima a chance de lembrar cada ficha pelo seu histórico e costuma pedir menos revisões para a mesma retenção. Dá para voltar ao clássico a qualquer hora."
+                else "Clássico: o agendamento original do app, inspirado no SM-2. O FSRS costuma pedir menos revisões para a mesma retenção.",
             )
         }
 

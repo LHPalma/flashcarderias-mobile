@@ -45,6 +45,9 @@ data class Srs(
     val lapses: Int,
     override val due: Long, // timestamp em ms
     val step: Int = 0, // passo atual do aprendizado no modo rigoroso
+    val stability: Double = 0.0, // FSRS: estabilidade em dias (0 = sem memória do FSRS ainda)
+    val difficulty: Double = 0.0, // FSRS: dificuldade de 1 a 10
+    val lastReview: Long = 0, // quando foi a última resposta (0 = nunca)
 ) : Scheduled
 
 const val MIN = 60_000L

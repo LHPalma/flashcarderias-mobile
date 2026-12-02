@@ -223,6 +223,11 @@ class ScreenshotTest {
         rule.onNodeWithContentDescription("Configurações").performClick()
         waitText("TEMA DA TELA")
         shot("08-settings")
+        rule.onNodeWithText("FSRS").performClick()
+        waitText("META DE RETENÇÃO")
+        rule.onNodeWithText("META DE RETENÇÃO").performScrollTo()
+        shot("08b-settings-fsrs")
+        rule.onNodeWithText("SÁLVIA").performScrollTo()
         rule.onNodeWithText("SÁLVIA").performClick()
         rule.waitUntil(10_000) { rule.onAllNodes(hasText("SÁLVIA") and isSelected()).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithContentDescription("Voltar").performClick()

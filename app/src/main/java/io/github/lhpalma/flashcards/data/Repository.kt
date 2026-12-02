@@ -12,7 +12,10 @@ import io.github.lhpalma.flashcards.core.normalizeCloze
 import io.github.lhpalma.flashcards.core.noteFaces
 import io.github.lhpalma.flashcards.core.ParsedCard
 import io.github.lhpalma.flashcards.core.SNOOZE_DAYS
+import io.github.lhpalma.flashcards.core.Memory
 import io.github.lhpalma.flashcards.core.capForExam
+import io.github.lhpalma.flashcards.core.memoryFromClassic
+import io.github.lhpalma.flashcards.core.replayFsrs
 import io.github.lhpalma.flashcards.core.descendantIds
 import io.github.lhpalma.flashcards.core.examNewBudget
 import io.github.lhpalma.flashcards.core.spreadBeforeExam
@@ -22,7 +25,6 @@ import io.github.lhpalma.flashcards.core.skipSiblings
 import io.github.lhpalma.flashcards.core.endOfDay
 import io.github.lhpalma.flashcards.core.isDue
 import io.github.lhpalma.flashcards.core.newSrs
-import io.github.lhpalma.flashcards.core.schedule
 import io.github.lhpalma.flashcards.core.startOfDay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -399,10 +401,10 @@ class Repository(private val db: AppDatabase) {
 
     /** Registra a resposta, atualiza o agendamento e devolve o cartão atualizado. */
     suspend fun gradeCard(cardId: Long, grade: Grade, now: Long, durationMs: Int = 0, guessed: Boolean = false): Card {
-        val mode = settings().learningMode
+        val scheduler = settings().scheduler
         return db.withTransaction {
             val card = dao.card(cardId) ?: throw IllegalStateException("Cartão não encontrado")
-            val scheduled = schedule(card.srs, effectiveGrade(grade, guessed), now, mode)
+            val scheduled = scheduler.next(card.srs, effectiveGrade(grade, guessed), now).copy(lastReview = now)
             // Modo prova: a próxima revisão não pode passar da prova.
             val exam = dao.deck(card.deckId)?.examDate
             val capped = if (scheduled.state == CardState.REVIEW) scheduled.copy(due = capForExam(scheduled.due, now, exam)) else scheduled
@@ -413,6 +415,27 @@ class Repository(private val db: AppDatabase) {
             )
             next
         }
+    }
+
+    /**
+     * Prepara as fichas para o FSRS: as que já foram estudadas e ainda não têm memória do FSRS ganham uma, repassando
+     * o histórico delas pelo algoritmo (ou, sem histórico, a partir do intervalo atual). O agendamento atual (prazo)
+     * não muda: só a memória, que passa a valer na próxima resposta. Devolve quantas fichas foram calibradas.
+     */
+    suspend fun calibrateFsrs(): Int = db.withTransaction {
+        val s = settings()
+        val history = dao.allReviews().groupBy { it.cardId }
+        var n = 0
+        for (c in dao.allCards()) {
+            if (c.state == CardState.NEW || c.stability > 0) continue
+            val answers = history[c.id].orEmpty().map { it.ts to effectiveGrade(it.grade, it.guessed) }
+            val replayed = replayFsrs(answers, s.learningMode, s.retention)
+            val mem = replayed?.let { Memory(it.stability, it.difficulty) } ?: memoryFromClassic(c.srs)
+            val last = replayed?.lastReview ?: (c.due - c.interval * DAY_MS)
+            dao.updateCard(c.copy(stability = mem.stability, difficulty = mem.difficulty, lastReview = if (c.lastReview > 0) c.lastReview else last))
+            n++
+        }
+        n
     }
 
     /* ---------- lembrete de backup ---------- */

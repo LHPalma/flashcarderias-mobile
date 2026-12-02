@@ -29,7 +29,7 @@ class MigrationTest {
             close()
         }
         // Valida o esquema final contra o esperado pelo Room e confere os dados.
-        helper.runMigrationsAndValidate(name, 7, true, *AppDatabase.MIGRATIONS).close()
+        helper.runMigrationsAndValidate(name, 8, true, *AppDatabase.MIGRATIONS).close()
 
         val db = Room.databaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java, name)
             .addMigrations(*AppDatabase.MIGRATIONS)
@@ -43,6 +43,7 @@ class MigrationTest {
         assertEquals(false, runBlocking { db.dao().deck(1) }!!.typeAnswer)
         assertEquals(null, card.noteId) // fichas antigas continuam avulsas
         assertEquals(0, card.ord)
+        assertEquals(0.0, card.stability, 0.0) // ainda sem memória do FSRS
         db.close()
     }
 }

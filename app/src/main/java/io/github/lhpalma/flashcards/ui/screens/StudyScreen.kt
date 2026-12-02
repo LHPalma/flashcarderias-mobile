@@ -69,6 +69,7 @@ import io.github.lhpalma.flashcards.core.MIN
 import io.github.lhpalma.flashcards.core.AnswerCheck
 import io.github.lhpalma.flashcards.core.DiffKind
 import io.github.lhpalma.flashcards.core.Next
+import io.github.lhpalma.flashcards.core.SchedulerConfig
 import io.github.lhpalma.flashcards.core.answerDuration
 import io.github.lhpalma.flashcards.core.NoteType
 import io.github.lhpalma.flashcards.core.clozeAnswer
@@ -80,7 +81,6 @@ import io.github.lhpalma.flashcards.core.buildTree
 import io.github.lhpalma.flashcards.core.findNode
 import io.github.lhpalma.flashcards.core.formatCountdown
 import io.github.lhpalma.flashcards.core.pickNext
-import io.github.lhpalma.flashcards.core.previewLabels
 import io.github.lhpalma.flashcards.core.subtreeDeckIds
 import io.github.lhpalma.flashcards.data.Card
 import io.github.lhpalma.flashcards.data.Note
@@ -118,6 +118,7 @@ data class StudyUi(
     val ahead: Boolean = false, // "Estudar agora": adianta uma ficha que ainda estava esperando o prazo
     val now: Long = System.currentTimeMillis(),
     val mode: LearningMode = LearningMode.FAST,
+    val scheduler: SchedulerConfig = SchedulerConfig(),
     val studyMode: StudyMode = StudyMode.DUE,
     val tag: String? = null,
     val typeDecks: Set<Long> = emptySet(), // decks em que se digita a resposta
@@ -210,7 +211,7 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
             ui.update {
                 it.copy(
                     title = title, loading = false, queue = queue.map { c -> c.id }, cards = queue.associateBy { c -> c.id },
-                    total = queue.size, now = now, mode = repo.settings().learningMode, studyMode = studyMode, tag = tag,
+                    total = queue.size, now = now, mode = repo.settings().learningMode, scheduler = repo.settings().scheduler, studyMode = studyMode, tag = tag,
                     typeDecks = repo.typeAnswerDecks(),
                     notes = repo.allNotes().associateBy { n -> n.id },
                 )
@@ -218,7 +219,7 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
             markShown()
         }
         viewModelScope.launch {
-            repo.observeSettings().collect { s -> ui.update { it.copy(mode = s.learningMode) } }
+            repo.observeSettings().collect { s -> ui.update { it.copy(mode = s.learningMode, scheduler = s.scheduler) } }
         }
     }
 
@@ -384,7 +385,7 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
         else -> null
     }
 
-    val labels = remember(current, ui.flipped, ui.mode, ui.guessed) { previewLabels(current.srs, System.currentTimeMillis(), ui.mode, ui.guessed) }
+    val labels = remember(current, ui.flipped, ui.scheduler, ui.guessed) { ui.scheduler.labels(current.srs, System.currentTimeMillis(), ui.guessed) }
     val remaining = ui.queue.mapNotNull { ui.cards[it]?.state }
     val n = remaining.count { it == CardState.NEW }
     val a = remaining.count { it == CardState.LEARNING }

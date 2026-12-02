@@ -51,7 +51,9 @@ import io.github.lhpalma.flashcards.clock
 import io.github.lhpalma.flashcards.core.CardState
 import io.github.lhpalma.flashcards.core.endOfDay
 import io.github.lhpalma.flashcards.core.formatDue
+import io.github.lhpalma.flashcards.core.Algorithm
 import io.github.lhpalma.flashcards.core.DAY_MS
+import io.github.lhpalma.flashcards.core.recallChance
 import io.github.lhpalma.flashcards.core.LEECH_LAPSES
 import io.github.lhpalma.flashcards.core.MONTHS
 import io.github.lhpalma.flashcards.core.WEEKDAYS
@@ -113,6 +115,7 @@ data class DeckUi(
     val cards: List<Card> = emptyList(),
     val counts: DeckCounts = DeckCounts.EMPTY,
     val notes: Map<Long, Note> = emptyMap(),
+    val fsrs: Boolean = false, // mostra a chance de lembrar de cada ficha
 ) {
     fun noteOf(c: Card): Note? = c.noteId?.let { notes[it] }
 }
@@ -126,8 +129,8 @@ class DeckViewModel(private val app: FlashcardsApp, private val deckId: Long) : 
         repo.observeGroups(),
         repo.observeCardsOfDeck(deckId),
         repo.observeCounts(clock(20_000)).map { it[deckId] ?: DeckCounts.EMPTY },
-        repo.observeNotesOfDeck(deckId).map { list -> list.associateBy { it.id } },
-    ) { deck, groups, cards, counts, notes -> DeckUi(true, deck, groups, cards, counts, notes) }
+        combine(repo.observeNotesOfDeck(deckId), repo.observeSettings()) { list, s -> list.associateBy { it.id } to (s.algorithm == Algorithm.FSRS) },
+    ) { deck, groups, cards, counts, (notes, fsrs) -> DeckUi(true, deck, groups, cards, counts, notes, fsrs) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DeckUi())
 
     /**
@@ -322,7 +325,7 @@ fun DeckScreen(deckId: Long, onBack: () -> Unit, study: (String) -> Unit) {
                 item(key = "empty") { EmptyText(if (all.isEmpty()) "Deck vazio. Crie a primeira ficha." else "Nenhuma ficha encontrada.") }
             } else {
                 items(shown, key = { it.second.id }) { (n, c) ->
-                    CardRow(n, c, ui.noteOf(c), now) { editing = c; editorOpen = true }
+                    CardRow(n, c, ui.noteOf(c), now, ui.fsrs) { editing = c; editorOpen = true }
                 }
             }
             item(key = "end") { Spacer(Modifier.height(8.dp)) }
@@ -404,7 +407,7 @@ private fun ExamPanel(exam: Long, cards: List<Card>, now: Long, onRemove: () -> 
 }
 
 @Composable
-private fun CardRow(n: Int, c: Card, note: Note?, now: Long, onClick: () -> Unit) {
+private fun CardRow(n: Int, c: Card, note: Note?, now: Long, fsrs: Boolean, onClick: () -> Unit) {
     val lcd = LocalLcd.current
     val shape = RoundedCornerShape(10.dp)
     Column(
@@ -424,6 +427,7 @@ private fun CardRow(n: Int, c: Card, note: Note?, now: Long, onClick: () -> Unit
                     note?.type == NoteType.CLOZE -> append(" · LACUNA ${c.ord}")
                     note != null && c.ord == 1 -> append(" · INVERTIDA")
                 }
+                if (fsrs) recallChance(c.srs, now)?.let { append(" · LEMBRA ${Math.round(it * 100)}%") }
                 if (isLeech(c.lapses)) append(" · ERRADA ${c.lapses}×")
                 if (c.explanation.isNotBlank()) append(" · + POR QUÊ")
                 if (c.tags.isNotEmpty()) append(" · " + c.tags.joinToString(" · "))

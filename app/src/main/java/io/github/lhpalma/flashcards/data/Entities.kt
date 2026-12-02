@@ -4,7 +4,9 @@ import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import io.github.lhpalma.flashcards.core.Algorithm
 import io.github.lhpalma.flashcards.core.CardState
+import io.github.lhpalma.flashcards.core.SchedulerConfig
 import io.github.lhpalma.flashcards.core.LearningMode
 import io.github.lhpalma.flashcards.core.NoteType
 import io.github.lhpalma.flashcards.core.Scheduled
@@ -66,11 +68,22 @@ data class Card(
     /** Qual ficha da nota: 0 = frente → verso, 1 = invertida; no cloze, o número da lacuna. */
     @ColumnInfo(defaultValue = "0")
     val ord: Int = 0,
+    /** FSRS: estabilidade em dias (0 = ainda sem memória do FSRS). */
+    @ColumnInfo(defaultValue = "0")
+    val stability: Double = 0.0,
+    /** FSRS: dificuldade de 1 a 10. */
+    @ColumnInfo(defaultValue = "0")
+    val difficulty: Double = 0.0,
+    /** Quando foi a última resposta (0 = nunca). */
+    @ColumnInfo(defaultValue = "0")
+    val lastReview: Long = 0,
 ) : Scheduled {
-    val srs: Srs get() = Srs(state, ease, interval, reps, lapses, due, step)
+    val srs: Srs get() = Srs(state, ease, interval, reps, lapses, due, step, stability, difficulty, lastReview)
 
-    fun withSrs(s: Srs): Card =
-        copy(state = s.state, ease = s.ease, interval = s.interval, reps = s.reps, lapses = s.lapses, due = s.due, step = s.step)
+    fun withSrs(s: Srs): Card = copy(
+        state = s.state, ease = s.ease, interval = s.interval, reps = s.reps, lapses = s.lapses, due = s.due, step = s.step,
+        stability = s.stability, difficulty = s.difficulty, lastReview = s.lastReview,
+    )
 
     companion object {
         fun create(deckId: Long, front: String, back: String, tags: List<String>, srs: Srs, now: Long, explanation: String = ""): Card =
@@ -141,7 +154,13 @@ data class Settings(
     val reminderMinute: Int = 0,
     /** Fichas da mesma nota (invertida, lacunas): só uma por dia. */
     val burySiblings: Boolean = true,
-)
+    /** Algoritmo de repetição: o clássico do app ou o FSRS. */
+    val algorithm: Algorithm = Algorithm.CLASSIC,
+    /** FSRS: chance de lembrar que cada revisão mira (0,70 a 0,97). */
+    val retention: Double = 0.9,
+) {
+    val scheduler: SchedulerConfig get() = SchedulerConfig(learningMode, algorithm, retention)
+}
 
 @Serializable
 data class BackupState(
