@@ -12,7 +12,7 @@ No app web: Ajustes → **Exportar**. Mande o `.json` para o celular e, no app A
 
 ## Comandos
 
-Precisa do JDK 17+ e do Android SDK (o Android Studio já traz os dois). Sem o Android Studio, aponte o SDK com `ANDROID_HOME` ou com um `local.properties` (`sdk.dir=...`).
+Precisa do JDK 21+ (para os testes; o app compila com 17+) e do Android SDK (o Android Studio já traz os dois). Sem o Android Studio, aponte o SDK com `ANDROID_HOME` ou com um `local.properties` (`sdk.dir=...`).
 
 ```bash
 ./gradlew testDebugUnitTest   # testes: lógica, banco (Robolectric) e capturas de tela
