@@ -22,6 +22,8 @@ jobs:
         run: ./gradlew testDebugUnitTest
       - name: Gerar o APK
         run: ./gradlew assembleDebug
+      - name: Conferir o build de release (minificado pelo R8)
+        run: ./gradlew assembleRelease
       - uses: actions/upload-artifact@v5
         with:
           name: flashcards-apk
