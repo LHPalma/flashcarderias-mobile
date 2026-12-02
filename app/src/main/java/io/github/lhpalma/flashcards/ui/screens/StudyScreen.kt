@@ -373,6 +373,7 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
                                 Column {
                                     Text("> ${current.front}".up(), style = Type.mono(13.sp, 0.06.em), modifier = Modifier.padding(bottom = 12.dp))
                                     CardText(current.back, 28.sp)
+                                    if (current.explanation.isNotBlank()) Explanation(current.explanation)
                                 }
                                 Text("QUÃO BEM VOCÊ LEMBROU?", style = Type.mono(13.sp, 0.12.em))
                             }
@@ -404,6 +405,21 @@ private fun FaceHeader(side: String, tag: String, color: androidx.compose.ui.gra
     Row(Modifier.fillMaxWidth()) {
         Text(side.up(), style = Type.mono(12.sp, 0.16.em), color = color, modifier = Modifier.weight(1f))
         Text(tag.up(), style = Type.mono(12.sp, 0.16.em), color = color)
+    }
+}
+
+/** O "por quê" da resposta, separado por um fio, no verso da ficha. */
+@Composable
+private fun Explanation(text: String) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .border(width = 2.dp, color = LocalContentColor.current.copy(alpha = 0.35f), shape = RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text("POR QUÊ", style = Type.mono(11.sp, 0.16.em))
+        Text(text, style = Type.mono(15.sp))
     }
 }
 

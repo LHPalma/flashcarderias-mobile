@@ -102,8 +102,8 @@ class DeckViewModel(private val app: FlashcardsApp, private val deckId: Long) : 
     ) { deck, groups, cards, counts -> DeckUi(true, deck, groups, cards, counts) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DeckUi())
 
-    fun saveCard(card: Card?, front: String, back: String, tags: List<String>) =
-        viewModelScope.launch { repo.saveCard(deckId, card, front, back, tags) }
+    fun saveCard(card: Card?, front: String, back: String, tags: List<String>, explanation: String) =
+        viewModelScope.launch { repo.saveCard(deckId, card, front, back, tags, explanation) }
 
     fun deleteCard(id: Long) = viewModelScope.launch { repo.deleteCard(id) }
     fun rename(name: String) = viewModelScope.launch { repo.renameDeck(deckId, name) }
@@ -127,7 +127,7 @@ class DeckViewModel(private val app: FlashcardsApp, private val deckId: Long) : 
         val deck = s.deck ?: return@launch
         val path = groupPath(s.groups, deck.groupId) + deck.name
         status.value = try {
-            app.files.writeText(uri, toAnki(path.joinToString("::"), repo.cardsOfDeck(deckId).sortedBy { it.id }.map { ParsedCard(it.front, it.back, it.tags) }))
+            app.files.writeText(uri, toAnki(path.joinToString("::"), repo.cardsOfDeck(deckId).sortedBy { it.id }.map { ParsedCard(it.front, it.back, it.tags, it.explanation) }))
             "Deck exportado."
         } catch (e: Exception) {
             "Não consegui salvar o arquivo."
@@ -257,7 +257,7 @@ fun DeckScreen(deckId: Long, onBack: () -> Unit, study: (String) -> Unit) {
     if (editorOpen) {
         CardEditor(
             card = editing,
-            onSave = { f, b, t -> vm.saveCard(editing, f, b, t) },
+            onSave = { f, b, t, e -> vm.saveCard(editing, f, b, t, e) },
             onDelete = { editing?.let { vm.deleteCard(it.id) } },
             onClose = { editorOpen = false },
         )
@@ -291,7 +291,11 @@ private fun CardRow(n: Int, c: Card, now: Long, onClick: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            "#${pad(n, 3)} · ${stateLabel(c, now)}${if (c.tags.isNotEmpty()) " · " + c.tags.joinToString(" · ") else ""}".up(),
+            buildString {
+                append("#${pad(n, 3)} · ${stateLabel(c, now)}")
+                if (c.explanation.isNotBlank()) append(" · + POR QUÊ")
+                if (c.tags.isNotEmpty()) append(" · " + c.tags.joinToString(" · "))
+            }.up(),
             style = Type.mono(11.sp, 0.14.em),
             color = lcd.muted,
         )
@@ -301,15 +305,16 @@ private fun CardRow(n: Int, c: Card, now: Long, onClick: () -> Unit) {
 }
 
 @Composable
-private fun CardEditor(card: Card?, onSave: (String, String, List<String>) -> Unit, onDelete: () -> Unit, onClose: () -> Unit) {
+private fun CardEditor(card: Card?, onSave: (String, String, List<String>, String) -> Unit, onDelete: () -> Unit, onClose: () -> Unit) {
     var front by remember { mutableStateOf(card?.front ?: "") }
     var back by remember { mutableStateOf(card?.back ?: "") }
+    var explanation by remember { mutableStateOf(card?.explanation ?: "") }
     var tags by remember { mutableStateOf(card?.tags?.joinToString(" ") ?: "") }
     var confirm by remember { mutableStateOf(false) }
     val valid = front.isNotBlank() && back.isNotBlank()
     val save = {
         if (valid) {
-            onSave(front.trim(), back.trim(), tags.trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
+            onSave(front.trim(), back.trim(), tags.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }, explanation.trim())
             onClose()
         }
     }
@@ -317,6 +322,10 @@ private fun CardEditor(card: Card?, onSave: (String, String, List<String>) -> Un
         DialogTitle(if (card != null) "Editar ficha" else "Nova ficha")
         LcdField("Frente", front, { front = it }, singleLine = false, minLines = 3, autoFocus = card == null)
         LcdField("Verso", back, { back = it }, singleLine = false, minLines = 4)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LcdField("Explicação / por quê (opcional)", explanation, { explanation = it }, singleLine = false, minLines = 2, style = Type.mono(16.sp))
+            Hint("Raciocínio, fonte ou exemplo. Aparece depois da resposta.")
+        }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             LcdField("Tags", tags, { tags = it }, style = Type.mono(17.sp, 0.04.em), capitalization = KeyboardCapitalization.None)
             Hint("Separe as tags por espaço.")

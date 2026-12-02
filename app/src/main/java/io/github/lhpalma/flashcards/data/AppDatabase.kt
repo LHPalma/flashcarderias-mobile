@@ -6,6 +6,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
@@ -22,7 +24,7 @@ class Converters {
 
 @Database(
     entities = [Deck::class, Group::class, Card::class, ReviewLog::class, MetaRow::class],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -32,7 +34,18 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         const val NAME = "flashcards.db"
 
+        /** v2: campo "explicação" nas fichas. As fichas que já existem ficam com a explicação vazia. */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE cards ADD COLUMN explanation TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        val MIGRATIONS = arrayOf(MIGRATION_1_2)
+
         fun open(context: Context): AppDatabase =
-            Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, NAME).build()
+            Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, NAME)
+                .addMigrations(*MIGRATIONS)
+                .build()
     }
 }

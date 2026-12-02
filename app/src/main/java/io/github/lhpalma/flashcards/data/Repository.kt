@@ -158,7 +158,7 @@ class Repository(private val db: AppDatabase) {
     suspend fun addCards(deckId: Long, parsed: List<ParsedCard>): Int = db.withTransaction {
         val existing = dao.frontsOfDeck(deckId).toHashSet()
         val now = System.currentTimeMillis()
-        val rows = parsed.filter { existing.add(it.front) }.map { Card.create(deckId, it.front, it.back, it.tags, newSrs(now), now) }
+        val rows = parsed.filter { existing.add(it.front) }.map { Card.create(deckId, it.front, it.back, it.tags, newSrs(now), now, it.explanation) }
         dao.insertCards(rows)
         rows.size
     }
@@ -179,13 +179,13 @@ class Repository(private val db: AppDatabase) {
     }
 
     /** Cria ([card] nulo) ou edita uma ficha. */
-    suspend fun saveCard(deckId: Long, card: Card?, front: String, back: String, tags: List<String>) {
+    suspend fun saveCard(deckId: Long, card: Card?, front: String, back: String, tags: List<String>, explanation: String = "") {
         if (card != null) {
             val current = dao.card(card.id) ?: return
-            dao.updateCard(current.copy(front = front, back = back, tags = tags))
+            dao.updateCard(current.copy(front = front, back = back, tags = tags, explanation = explanation))
         } else {
             val now = System.currentTimeMillis()
-            dao.insertCard(Card.create(deckId, front, back, tags, newSrs(now), now))
+            dao.insertCard(Card.create(deckId, front, back, tags, newSrs(now), now, explanation))
         }
     }
 

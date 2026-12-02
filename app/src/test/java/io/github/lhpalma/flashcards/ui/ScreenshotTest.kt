@@ -88,7 +88,10 @@ class ScreenshotTest {
             "to borrow" to "pegar emprestado", "likewise" to "do mesmo modo", "the fog" to "a neblina", "to rely on" to "contar com",
             "the ladder" to "a escada (de mão)", "meanwhile" to "enquanto isso", "to shrink" to "encolher", "the knee" to "o joelho",
         )
-        val en = repo.importDeck(listOf("Idiomas", "Inglês"), words.map { ParsedCard(it.first, it.second, listOf("vocabulário")) }).deckId
+        val en = repo.importDeck(listOf("Idiomas", "Inglês"), words.map {
+            val why = if (it.first == "the bread") "Incontável em inglês: \"a piece of bread\", nunca \"a bread\"." else ""
+            ParsedCard(it.first, it.second, listOf("vocabulário"), why)
+        }).deckId
         repo.importDeck(
             listOf("Idiomas", "Francês"),
             listOf(ParsedCard("bonjour", "olá", listOf("saudações")), ParsedCard("merci", "obrigado", listOf("saudações"))),

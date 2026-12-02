@@ -210,6 +210,17 @@ class RepositoryTest {
         assertEquals(Settings(newPerDay = 15, theme = ThemeId.WINE, learningMode = LearningMode.STRICT), repo.settings())
     }
 
+    @Test fun `explicacao e salva, editada e vai no backup`() = runBlocking {
+        val deck = repo.createDeck("D")
+        repo.saveCard(deck, null, "f", "v", emptyList(), "porque sim")
+        val card = dao.cardsOfDeck(deck).single()
+        assertEquals("porque sim", card.explanation)
+        repo.saveCard(deck, card, "f", "v", emptyList(), "outro motivo")
+        val text = repo.encodeBackup(repo.exportBackup())
+        repo.importBackup(repo.decodeBackup(text))
+        assertEquals("outro motivo", dao.card(card.id)!!.explanation)
+    }
+
     @Test fun `le um backup feito pelo app web (versao 1, sem grupos nem step)`() = runBlocking {
         val web = """
             {"version":1,"exportedAt":1780000000000,

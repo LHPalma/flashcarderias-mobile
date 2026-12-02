@@ -1,5 +1,6 @@
 package io.github.lhpalma.flashcards.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -42,6 +43,9 @@ data class Card(
     val deckId: Long,
     val front: String,
     val back: String,
+    /** Raciocínio, fonte ou exemplo, mostrado no verso depois da resposta. Opcional. */
+    @ColumnInfo(defaultValue = "")
+    val explanation: String = "",
     val tags: List<String> = emptyList(),
     val createdAt: Long,
     override val state: CardState,
@@ -58,9 +62,9 @@ data class Card(
         copy(state = s.state, ease = s.ease, interval = s.interval, reps = s.reps, lapses = s.lapses, due = s.due, step = s.step)
 
     companion object {
-        fun create(deckId: Long, front: String, back: String, tags: List<String>, srs: Srs, now: Long): Card =
+        fun create(deckId: Long, front: String, back: String, tags: List<String>, srs: Srs, now: Long, explanation: String = ""): Card =
             Card(
-                deckId = deckId, front = front, back = back, tags = tags, createdAt = now,
+                deckId = deckId, front = front, back = back, explanation = explanation, tags = tags, createdAt = now,
                 state = srs.state, ease = srs.ease, interval = srs.interval, reps = srs.reps,
                 lapses = srs.lapses, due = srs.due, step = srs.step,
             )
