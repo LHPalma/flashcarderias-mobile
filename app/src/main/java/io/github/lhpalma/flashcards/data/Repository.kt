@@ -18,7 +18,9 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.Json
 import java.util.Locale
@@ -96,6 +98,9 @@ class Repository(private val db: AppDatabase) {
             rows.associate { it.deckId to it.withBudget(settings.newPerDay - (startedBy[it.deckId] ?: 0)) }
         }
     }
+
+    /** Quantas fichas há para estudar hoje, somando todos os decks (para o lembrete). */
+    suspend fun todoToday(now: Long): Int = observeCounts(flowOf(now)).first().values.sumOf { it.todo }
 
     /* ---------- decks e grupos ---------- */
 

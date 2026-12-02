@@ -7,7 +7,11 @@ import android.provider.OpenableColumns
 import io.github.lhpalma.flashcards.data.AppDatabase
 import io.github.lhpalma.flashcards.data.Repository
 import io.github.lhpalma.flashcards.data.ThemeId
+import io.github.lhpalma.flashcards.reminder.ReminderScheduler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,6 +25,16 @@ class FlashcardsApp : Application() {
     val repo: Repository by lazy { Repository(db) }
     val prefs: AppPrefs by lazy { AppPrefs(this) }
     val files: Files by lazy { Files(this) }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    override fun onCreate() {
+        super.onCreate()
+        // Garante que o lembrete diário continua agendado (por exemplo, depois de restaurar um backup com ele ligado).
+        scope.launch {
+            val s = repo.settings()
+            if (s.reminderEnabled) runCatching { ReminderScheduler.apply(this@FlashcardsApp, s, replace = false) }
+        }
+    }
 }
 
 /** Preferências deste aparelho que não entram no backup. */

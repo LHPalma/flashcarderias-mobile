@@ -1,6 +1,13 @@
 package io.github.lhpalma.flashcards.ui.screens
 
+import android.Manifest
+import android.app.TimePickerDialog
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -37,6 +44,8 @@ import io.github.lhpalma.flashcards.BuildConfig
 import io.github.lhpalma.flashcards.FlashcardsApp
 import io.github.lhpalma.flashcards.core.LearningMode
 import io.github.lhpalma.flashcards.core.ago
+import io.github.lhpalma.flashcards.core.clockText
+import io.github.lhpalma.flashcards.reminder.ReminderScheduler
 import io.github.lhpalma.flashcards.core.formatBytes
 import io.github.lhpalma.flashcards.data.BackupState
 import io.github.lhpalma.flashcards.data.Settings
@@ -68,6 +77,12 @@ class SettingsViewModel(private val app: FlashcardsApp) : ViewModel() {
 
     fun update(transform: (Settings) -> Settings) = viewModelScope.launch { repo.updateSettings(transform) }
 
+    /** Muda o lembrete diário e refaz o agendamento da notificação. */
+    fun setReminder(transform: (Settings) -> Settings) = viewModelScope.launch {
+        repo.updateSettings(transform)
+        ReminderScheduler.apply(app, repo.settings())
+    }
+
     suspend fun writeBackup(uri: Uri) {
         status.value = try {
             app.files.writeText(uri, repo.encodeBackup(repo.exportBackup()))
@@ -83,6 +98,7 @@ class SettingsViewModel(private val app: FlashcardsApp) : ViewModel() {
             val data = repo.decodeBackup(app.files.readText(uri))
             repo.importBackup(data)
             repo.markBackup() // os dados agora são iguais ao arquivo restaurado
+            ReminderScheduler.apply(app, repo.settings()) // o backup traz os ajustes do lembrete
             dbBytes.value = app.files.databaseBytes()
             "Backup restaurado."
         } catch (e: Exception) {
@@ -104,6 +120,16 @@ fun SettingsScreen(onBack: () -> Unit) {
     var pendingRestore by remember { mutableStateOf<Uri?>(null) }
     val saveBackup = rememberBackupSaver(vm::writeBackup)
     val pickBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) pendingRestore = uri }
+    val context = LocalContext.current
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) vm.setReminder { it.copy(reminderEnabled = true) }
+        else vm.status.value = "Sem permissão para notificar. Libere as notificações do app nos ajustes do Android."
+    }
+    val turnReminderOn: () -> Unit = {
+        val needsAsk = Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        if (needsAsk) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS) else vm.setReminder { it.copy(reminderEnabled = true) }
+    }
 
     Page(title = "Ajustes", eyebrow = "FLASHCARDS // SETUP", onBack = onBack, status = status) {
         OutlineBox(gap = 10.dp) {
@@ -141,6 +167,26 @@ fun SettingsScreen(onBack: () -> Unit) {
         Stepper("Novas fichas por dia / deck", s.newPerDay, 0, 100, 5) { v -> vm.update { it.copy(newPerDay = v) } }
         Stepper("Meta de revisões por dia", s.dailyGoal, 5, 200, 5) { v -> vm.update { it.copy(dailyGoal = v) } }
         Hint(STEP_HINT)
+
+        OutlineBox(gap = 10.dp) {
+            Label("Lembrete diário", heading = true)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Choice("Desligado", !s.reminderEnabled, { vm.setReminder { it.copy(reminderEnabled = false) } }, Modifier.weight(1f))
+                Choice("Ligado", s.reminderEnabled, turnReminderOn, Modifier.weight(1f))
+            }
+            if (s.reminderEnabled) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Seg(clockText(s.reminderHour, s.reminderMinute), digits = 5, size = 50.sp, modifier = Modifier.weight(1f))
+                    Key("Mudar horário", {
+                        TimePickerDialog(context, { _, h, m -> vm.setReminder { it.copy(reminderHour = h, reminderMinute = m) } }, s.reminderHour, s.reminderMinute, true).show()
+                    }, variant = KeyVariant.OUTLINE)
+                }
+                if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+                    Hint("As notificações do app estão desligadas nos ajustes do Android: o lembrete não vai aparecer.")
+                }
+            }
+            Hint("Avisa no horário escolhido quando há fichas para revisar. Se você já estudou tudo, não avisa.")
+        }
 
         OutlineBox(gap = 10.dp) {
             Label("Seus dados", heading = true)

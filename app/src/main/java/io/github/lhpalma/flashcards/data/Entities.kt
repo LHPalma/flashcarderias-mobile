@@ -103,6 +103,9 @@ data class Settings(
     val dailyGoal: Int = 20, // meta de revisões por dia
     val theme: ThemeId = ThemeId.AMBER,
     val learningMode: LearningMode = LearningMode.FAST, // como uma ficha nova aprende
+    val reminderEnabled: Boolean = false, // lembrete diário
+    val reminderHour: Int = 20,
+    val reminderMinute: Int = 0,
 )
 
 @Serializable
