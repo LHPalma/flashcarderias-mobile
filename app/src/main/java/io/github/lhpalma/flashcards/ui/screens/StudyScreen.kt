@@ -69,6 +69,7 @@ import io.github.lhpalma.flashcards.core.MIN
 import io.github.lhpalma.flashcards.core.AnswerCheck
 import io.github.lhpalma.flashcards.core.DiffKind
 import io.github.lhpalma.flashcards.core.Next
+import io.github.lhpalma.flashcards.core.answerDuration
 import io.github.lhpalma.flashcards.core.NoteType
 import io.github.lhpalma.flashcards.core.clozeAnswer
 import io.github.lhpalma.flashcards.core.clozeRender
@@ -159,6 +160,25 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
     val ui = MutableStateFlow(StudyUi())
     private var busy = false
 
+    // Quando a ficha da vez apareceu, para medir o tempo de resposta. A "apresentação" muda a cada ficha mostrada,
+    // inclusive quando a mesma ficha volta.
+    private var shownKey: Pair<Long?, Int>? = null
+    private var shownAt = 0L
+
+    private fun markShown() {
+        val s = ui.value
+        val key = s.current?.id to s.answered
+        if (key != shownKey) {
+            shownKey = key
+            shownAt = System.currentTimeMillis()
+        }
+    }
+
+    private fun change(f: (StudyUi) -> StudyUi) {
+        ui.update(f)
+        markShown()
+    }
+
     init {
         viewModelScope.launch {
             val title: String
@@ -193,6 +213,7 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
                     notes = repo.allNotes().associateBy { n -> n.id },
                 )
             }
+            markShown()
         }
         viewModelScope.launch {
             repo.observeSettings().collect { s -> ui.update { it.copy(mode = s.learningMode) } }
@@ -203,10 +224,10 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
 
     fun type(text: String) = ui.update { it.copy(typed = text) }
 
-    fun studyAhead() = ui.update { it.copy(ahead = true, now = System.currentTimeMillis()) }
+    fun studyAhead() = change { it.copy(ahead = true, now = System.currentTimeMillis()) }
 
     /** Atualiza a hora (para a contagem regressiva e para as fichas que voltam do prazo). */
-    fun tick() = ui.update { it.copy(now = System.currentTimeMillis()) }
+    fun tick() = change { it.copy(now = System.currentTimeMillis()) }
 
     fun grade(g: Grade) {
         val current = ui.value.current ?: return
@@ -216,8 +237,8 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
         viewModelScope.launch {
             try {
                 val now = System.currentTimeMillis()
-                val updated = repo.gradeCard(current.id, g, now)
-                ui.update { s ->
+                val updated = repo.gradeCard(current.id, g, now, answerDuration(shownAt, now))
+                change { s ->
                     val rest = s.queue.filter { it != updated.id }
                     // Fichas ainda em aprendizado e com prazo curto voltam ao fim da fila desta sessão.
                     val again = updated.state == CardState.LEARNING && updated.due - now < 20 * MIN
@@ -240,7 +261,7 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
     }
 
     /** Resposta no treino: nada é gravado no banco. "Errei" (1) volta para o fim da fila; o resto conta como acerto. */
-    private fun practice(id: Long, g: Grade) = ui.update { s ->
+    private fun practice(id: Long, g: Grade) = change { s ->
         val correct = g != 1
         s.copy(
             queue = practiceStep(s.queue, id, correct),

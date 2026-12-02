@@ -108,6 +108,9 @@ data class ReviewLog(
     val ts: Long,
     val grade: Int,
     val wasNew: Boolean,
+    /** Quanto tempo levou para responder (até 60 s; 0 = não medido, como nas revisões antigas). */
+    @ColumnInfo(defaultValue = "0")
+    val durationMs: Int = 0,
 )
 
 /** Chave/valor (configurações, estado do backup), com o valor em JSON. */

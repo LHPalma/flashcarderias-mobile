@@ -35,4 +35,22 @@ class InsightsTest {
         assertEquals(listOf(2, 1, 2), f.take(3))
         assertEquals(5, f.sum())
     }
+
+    @Test fun `tempo medio ignora respostas sem tempo e ordena as mais lentas`() {
+        val answers = listOf(
+            Answer(1, 1, at(1), 3, false, 2000), Answer(1, 1, at(2), 3, false, 4000),
+            Answer(2, 1, at(1), 3, false, 9000), Answer(3, 1, at(1), 3, false, 0),
+        )
+        val t = timeStats(answers)!!
+        assertEquals(5000, t.avgMs)
+        assertEquals(listOf(2L to 9000, 1L to 3000), t.slowest)
+        assertEquals(null, timeStats(listOf(Answer(1, 1, at(1), 3, false))))
+    }
+
+    @Test fun `duracao tem teto e formato`() {
+        assertEquals(4200, answerDuration(1000, 5200))
+        assertEquals(MAX_ANSWER_MS, answerDuration(0, 10 * MAX_ANSWER_MS.toLong()))
+        assertEquals("4,2 s", formatSeconds(4200))
+        assertEquals("1 min 5 s", formatSeconds(65_000))
+    }
 }

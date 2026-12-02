@@ -224,7 +224,7 @@ interface FlashDao {
     @Query("SELECT COUNT(*) FROM reviews WHERE ts > :after")
     suspend fun reviewsAfter(after: Long): Int
 
-    @Query("SELECT cardId, deckId, ts, grade, wasNew FROM reviews WHERE ts >= :since")
+    @Query("SELECT cardId, deckId, ts, grade, wasNew, durationMs FROM reviews WHERE ts >= :since")
     fun observeAnswersSince(since: Long): Flow<List<Answer>>
 
     @Query("SELECT id, deckId, front, tags, state, due FROM cards")

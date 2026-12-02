@@ -33,6 +33,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -44,6 +45,8 @@ import io.github.lhpalma.flashcards.clock
 import io.github.lhpalma.flashcards.core.CardState
 import io.github.lhpalma.flashcards.core.DAY_MS
 import io.github.lhpalma.flashcards.core.forecast
+import io.github.lhpalma.flashcards.core.formatSeconds
+import io.github.lhpalma.flashcards.core.timeStats
 import io.github.lhpalma.flashcards.core.DayStat
 import io.github.lhpalma.flashcards.core.MIN_RETENTION_SAMPLE
 import io.github.lhpalma.flashcards.core.Retention
@@ -96,6 +99,9 @@ data class Insights(
     val byDeck: List<Pair<String, Retention>> = emptyList(), // todos os decks com revisões, do mais fraco ao mais forte
     val byTag: List<Pair<String, Retention>> = emptyList(), // tags com amostra suficiente, da mais fraca à mais forte
     val forecast: List<Int> = emptyList(), // revisões previstas por dia, de hoje a 29 dias à frente
+    val avgMs: Int? = null, // tempo médio por resposta (nulo = ainda sem respostas medidas)
+    val slowest: List<Pair<String, Int>> = emptyList(), // frente da ficha → tempo médio
+    val todo: Int = 0, // fichas para hoje
 )
 
 class ProgressViewModel(app: FlashcardsApp) : ViewModel() {
@@ -107,7 +113,10 @@ class ProgressViewModel(app: FlashcardsApp) : ViewModel() {
         clock(60_000).map { startOfDay(it) - 29 * DAY_MS }.distinctUntilChanged().flatMapLatest { repo.observeAnswersSince(it) },
         repo.observeDecks(),
         repo.observeCardInfo(),
-    ) { answers, decks, cards ->
+        repo.observeCounts(clock(60_000)),
+    ) { answers, decks, cards, counts ->
+        val fronts = cards.associate { it.id to it.front }
+        val time = timeStats(answers)
         val names = decks.associate { it.id.toString() to it.name }
         val tags = cards.associate { it.id to it.tags }
         Insights(
@@ -123,6 +132,9 @@ class ProgressViewModel(app: FlashcardsApp) : ViewModel() {
                 cards.filter { it.state == CardState.REVIEW || it.state == CardState.LEARNING }.map { it.due },
                 System.currentTimeMillis(),
             ).toList(),
+            avgMs = time?.avgMs,
+            slowest = time?.slowest.orEmpty().mapNotNull { (id, ms) -> fronts[id]?.let { it to ms } },
+            todo = counts.values.sumOf { it.todo },
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), Insights())
     // A conta muda quando há revisão nova ou quando o dia vira.
@@ -225,6 +237,7 @@ fun ProgressScreen(onBack: () -> Unit) {
         if (insights.loaded) {
             ForecastPanel(insights.forecast)
             RetentionPanel(insights)
+            TimePanel(insights)
         }
     }
 }
@@ -310,7 +323,7 @@ private fun ForecastPanel(days: List<Int>) {
     Panel(gap = 12.dp) {
         Row(verticalAlignment = Alignment.Bottom) {
             Label("Próximos 30 dias", onPanel = true, heading = true, modifier = Modifier.weight(1f))
-            Text("${days.sum()} REVISÕES", style = Type.mono(12.sp, 0.08.em))
+            Text(if (days.sum() == 1) "1 REVISÃO" else "${days.sum()} REVISÕES", style = Type.mono(12.sp, 0.08.em))
         }
         Row(Modifier.fillMaxWidth().height(72.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             days.forEachIndexed { i, n ->
@@ -340,7 +353,7 @@ private fun ForecastPanel(days: List<Int>) {
         HorizontalDivider(thickness = 2.dp, color = lcd.pt.copy(alpha = 0.25f))
         Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
             Text(label(picked), style = Type.mono(14.sp, 0.06.em), modifier = Modifier.weight(1f))
-            Text("${days[picked]} REVISÕES", style = Type.mono(14.sp, 0.06.em))
+            Text(if (days[picked] == 1) "1 REVISÃO" else "${days[picked]} REVISÕES", style = Type.mono(14.sp, 0.06.em))
         }
         if (days[peak] > 0) Label("Pico: ${days[peak]} em ${label(peak).lowercase()}", onPanel = true)
     }
@@ -363,6 +376,42 @@ private fun RetentionPanel(insights: Insights) {
             if (insights.byTag.isNotEmpty()) {
                 Label("Por tag · as mais fracas primeiro", onPanel = true)
                 for ((tag, r) in insights.byTag.take(8)) RetentionRow("#$tag", r)
+            }
+        }
+    }
+}
+
+/** Tempo de resposta dos últimos 30 dias: média, duração estimada da sessão de hoje e as fichas mais lentas. */
+@Composable
+private fun TimePanel(insights: Insights) {
+    val lcd = LocalLcd.current
+    Panel(gap = 12.dp) {
+        Label("Tempo de resposta · últimos 30 dias", onPanel = true, heading = true)
+        val avg = insights.avgMs
+        if (avg == null) {
+            Text("O tempo de cada resposta passa a ser medido a partir desta versão. Estude um pouco e volte aqui.", style = Type.mono(14.sp), color = lcd.pm)
+            return@Panel
+        }
+        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column {
+                Seg(formatSeconds(avg).removeSuffix(" s"), digits = 0, size = 46.sp, onPanel = true)
+                Label("segundos por ficha", onPanel = true)
+            }
+            if (insights.todo > 0) {
+                val minutes = maxOf(1, Math.round(insights.todo * avg / 60_000f))
+                Column(Modifier.weight(1f)) {
+                    Text("~$minutes MIN", style = Type.lcd(32.sp).copy(lineHeight = 32.sp))
+                    Label("para as ${insights.todo} fichas de hoje", onPanel = true)
+                }
+            }
+        }
+        if (insights.slowest.isNotEmpty()) {
+            Label("As mais lentas · lembra, mas com esforço", onPanel = true)
+            for ((front, ms) in insights.slowest) {
+                Row(Modifier.semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.Bottom) {
+                    Text(front.uppercase(), style = Type.mono(14.sp, 0.04.em), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(formatSeconds(ms).uppercase(), style = Type.mono(13.sp, 0.06.em), color = lcd.pm)
+                }
             }
         }
     }

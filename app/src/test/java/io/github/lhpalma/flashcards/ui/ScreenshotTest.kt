@@ -125,13 +125,18 @@ class ScreenshotTest {
 
         // Histórico de estudo dos últimos meses, para o mapa de calor e a sequência.
         val logs = mutableListOf<ReviewLog>()
+        val enCards = dao.cardsOfDeck(en)
         for (d in 0 until 120) {
             val n = when {
                 d < 9 -> 6 + (d * 7) % 25
                 d % 5 == 0 || d % 7 == 3 -> 0
                 else -> (d * 13) % 34
             }
-            repeat(n) { k -> logs += ReviewLog(cardId = 1, deckId = en, ts = now - d * DAY_MS - k * 60_000L, grade = if (k % 5 == 0) 1 else 3, wasNew = false) }
+            repeat(n) { k ->
+                val card = enCards[(d + k) % enCards.size]
+                val ms = if (card.front == "to rely on") 14_000 + k * 300 else 2_500 + ((d * 7 + k * 13) % 6) * 900
+                logs += ReviewLog(cardId = card.id, deckId = en, ts = now - d * DAY_MS - k * 60_000L, grade = if (k % 5 == 0) 1 else 3, wasNew = false, durationMs = ms)
+            }
         }
         dao.insertReviews(logs)
         repo.markBackup(now - 2 * DAY_MS)
@@ -208,8 +213,8 @@ class ScreenshotTest {
         shot("07-progress")
         rule.onNodeWithText("PRÓXIMOS 30 DIAS").performScrollTo()
         shot("07b-progress-forecast")
-        rule.onNodeWithText("RETENÇÃO · ÚLTIMOS 30 DIAS").performScrollTo()
-        shot("07c-progress-retention")
+        rule.onNodeWithText("AS MAIS LENTAS · LEMBRA, MAS COM ESFORÇO").performScrollTo()
+        shot("07c-progress-retention-time")
         rule.onNodeWithContentDescription("Voltar").performClick()
 
         waitDesc("Configurações")

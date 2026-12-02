@@ -238,6 +238,12 @@ class RepositoryTest {
         assertEquals(4, repo.observeCounts(flowOf(now)).first().getValue(deck).fresh)
     }
 
+    @Test fun `a resposta grava o tempo que levou`() = runBlocking {
+        val deck = repo.importDeck(listOf("D"), cards(1)).deckId
+        repo.gradeCard(dao.cardsOfDeck(deck).single().id, 3, System.currentTimeMillis(), durationMs = 4200)
+        assertEquals(4200, dao.allReviews().single().durationMs)
+    }
+
     @Test fun `contagens separam as fichas em espera e guardam a primeira a voltar`() = runBlocking {
         val deck = repo.importDeck(listOf("D"), cards(3)).deckId
         val now = System.currentTimeMillis()
