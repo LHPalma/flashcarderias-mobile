@@ -32,6 +32,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -40,7 +41,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import io.github.lhpalma.flashcards.FlashcardsApp
 import io.github.lhpalma.flashcards.clock
+import io.github.lhpalma.flashcards.core.CardState
 import io.github.lhpalma.flashcards.core.DAY_MS
+import io.github.lhpalma.flashcards.core.forecast
 import io.github.lhpalma.flashcards.core.DayStat
 import io.github.lhpalma.flashcards.core.MIN_RETENTION_SAMPLE
 import io.github.lhpalma.flashcards.core.Retention
@@ -92,6 +95,7 @@ data class Insights(
     val loaded: Boolean = false,
     val byDeck: List<Pair<String, Retention>> = emptyList(), // todos os decks com revisões, do mais fraco ao mais forte
     val byTag: List<Pair<String, Retention>> = emptyList(), // tags com amostra suficiente, da mais fraca à mais forte
+    val forecast: List<Int> = emptyList(), // revisões previstas por dia, de hoje a 29 dias à frente
 )
 
 class ProgressViewModel(app: FlashcardsApp) : ViewModel() {
@@ -115,6 +119,10 @@ class ProgressViewModel(app: FlashcardsApp) : ViewModel() {
                 .filter { it.value.total >= MIN_RETENTION_SAMPLE }
                 .toList()
                 .sortedBy { it.second.pct },
+            forecast = forecast(
+                cards.filter { it.state == CardState.REVIEW || it.state == CardState.LEARNING }.map { it.due },
+                System.currentTimeMillis(),
+            ).toList(),
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), Insights())
     // A conta muda quando há revisão nova ou quando o dia vira.
@@ -214,7 +222,10 @@ fun ProgressScreen(onBack: () -> Unit) {
             StatBox("Dominadas", ui.mastered, 3, "intervalo de 21 d ou mais", Modifier.weight(1f))
         }
 
-        if (insights.loaded) RetentionPanel(insights)
+        if (insights.loaded) {
+            ForecastPanel(insights.forecast)
+            RetentionPanel(insights)
+        }
     }
 }
 
@@ -280,6 +291,58 @@ private fun Heatmap(cols: List<List<HeatCell>>, todayKey: String, selected: Stri
                 }
             }
         }
+    }
+}
+
+/** Barras de revisões previstas por dia, nos próximos 30 dias. Tocar numa barra mostra o dia. */
+@Composable
+private fun ForecastPanel(days: List<Int>) {
+    if (days.isEmpty()) return
+    val lcd = LocalLcd.current
+    var picked by rememberSaveable { mutableStateOf(0) }
+    val today = java.time.LocalDate.now()
+    fun label(i: Int): String {
+        val d = today.plusDays(i.toLong())
+        return if (i == 0) "HOJE" else "${WEEKDAYS[d.weekdayIndex()]} ${d.dayOfMonth} ${MONTHS[d.monthValue - 1]}"
+    }
+    val max = maxOf(1, days.max())
+    val peak = days.indices.maxBy { days[it] }
+    Panel(gap = 12.dp) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Label("Próximos 30 dias", onPanel = true, heading = true, modifier = Modifier.weight(1f))
+            Text("${days.sum()} REVISÕES", style = Type.mono(12.sp, 0.08.em))
+        }
+        Row(Modifier.fillMaxWidth().height(72.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            days.forEachIndexed { i, n ->
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clickable { picked = i }
+                        .semantics { contentDescription = "${label(i)}: $n revisões"; selected = i == picked },
+                    contentAlignment = Alignment.BottomCenter,
+                ) {
+                    val h = if (n == 0) 0.04f else (n.toFloat() / max).coerceAtLeast(0.08f)
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .fillMaxHeight(h)
+                            .background(if (i == picked) lcd.pt else lcd.pt.copy(alpha = if (n == 0) 0.15f else 0.55f)),
+                    )
+                }
+            }
+        }
+        Row(Modifier.clearAndSetSemantics { }) {
+            Text("HOJE", style = Type.mono(10.sp, 0.04.em), color = lcd.pm, modifier = Modifier.weight(1f))
+            Text("+15 D", style = Type.mono(10.sp, 0.04.em), color = lcd.pm, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+            Text("+29 D", style = Type.mono(10.sp, 0.04.em), color = lcd.pm, modifier = Modifier.weight(1f), textAlign = TextAlign.End)
+        }
+        HorizontalDivider(thickness = 2.dp, color = lcd.pt.copy(alpha = 0.25f))
+        Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
+            Text(label(picked), style = Type.mono(14.sp, 0.06.em), modifier = Modifier.weight(1f))
+            Text("${days[picked]} REVISÕES", style = Type.mono(14.sp, 0.06.em))
+        }
+        if (days[peak] > 0) Label("Pico: ${days[peak]} em ${label(peak).lowercase()}", onPanel = true)
     }
 }
 
