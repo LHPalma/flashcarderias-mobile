@@ -409,7 +409,7 @@ private fun TimePanel(insights: Insights) {
             Label("As mais lentas · lembra, mas com esforço", onPanel = true)
             for ((front, ms) in insights.slowest) {
                 Row(Modifier.semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.Bottom) {
-                    Text(front.uppercase(), style = Type.mono(14.sp, 0.04.em), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(front, style = Type.mono(14.sp, 0.04.em), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     Text(formatSeconds(ms).uppercase(), style = Type.mono(13.sp, 0.06.em), color = lcd.pm)
                 }
             }

@@ -97,6 +97,8 @@ class ScreenshotTest {
             ParsedCard(it.first, it.second, listOf("vocabulário"), why)
         }).deckId
         app.repo.setTypeAnswer(en, true) // o deck de inglês pede para digitar a resposta
+        // Ficha em que a caixa importa: em maiúsculas, δ (grau mínimo) viraria Δ (grau máximo).
+        repo.saveCard(en, null, "O que são δ(G), Δ(G) e o grau médio d(G)?", "δ = grau mínimo, Δ = grau máximo, d(G) = 2m/n", listOf("grafos"))
         repo.importDeck(
             listOf("Idiomas", "Francês"),
             listOf(ParsedCard("bonjour", "olá", listOf("saudações")), ParsedCard("merci", "obrigado", listOf("saudações"))),
@@ -219,15 +221,18 @@ class ScreenshotTest {
         shot("05d-generate")
         rule.onNodeWithText("▶ GERAR FICHAS").performClick()
         rule.waitUntil(20_000) { rule.onAllNodesWithText("SALVAR", substring = true).fetchSemanticsNodes().isNotEmpty() }
-        rule.onNodeWithText("TRANSLATE: THE FOG").performClick() // descarta uma
+        rule.onNodeWithText("Translate: the fog").performClick() // descarta uma
         shot("05e-generate-review")
         rule.onNodeWithText("SALVAR 2 FICHAS").performClick()
         waitText("fichas geradas com IA")
         api.shutdown()
         shot("05f-deck-after-generate")
 
-        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("THE BREAD"))
-        rule.onNodeWithText("THE BREAD").performClick()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("δ(G), Δ(G)", substring = true))
+        rule.onNodeWithText("O que são δ(G), Δ(G) e o grau médio d(G)?").assertExists() // como foi escrita, sem virar caixa-alta
+        shot("05g-deck-case")
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("the bread"))
+        rule.onNodeWithText("the bread").performClick()
         waitText("EDITAR FICHA")
         shot("06-card-editor")
         rule.onNodeWithText("CANCELAR").performClick()

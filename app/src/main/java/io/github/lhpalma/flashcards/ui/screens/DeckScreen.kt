@@ -449,7 +449,7 @@ private fun CardRow(n: Int, c: Card, note: Note?, now: Long, fsrs: Boolean, onCl
             style = Type.mono(11.sp, 0.14.em),
             color = lcd.muted,
         )
-        Text(c.front.up(), style = Type.lcd(24.sp))
+        Text(c.front, style = Type.lcd(24.sp))
         Text("> ${c.back}", style = Type.mono(14.sp), maxLines = 3, overflow = TextOverflow.Ellipsis)
     }
 }
