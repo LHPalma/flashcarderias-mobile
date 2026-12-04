@@ -449,4 +449,35 @@ class RepositoryTest {
         }
         assertEquals(1, dao.decks().size)
     }
+
+    /* ---------- não sei ---------- */
+
+    @Test fun `nao sei agenda como Errei e fica marcado no historico`() = runBlocking {
+        val deckId = repo.importDeck(listOf("D"), cards(2)).deckId
+        val (a, b) = dao.cardsOfDeck(deckId)
+        val now = 1_000_000_000_000L
+        val viaUnknown = repo.gradeCard(a.id, 1, now, unknown = true)
+        val viaAgain = repo.gradeCard(b.id, 1, now)
+        assertEquals(viaAgain.due - now, viaUnknown.due - now) // mesmo agendamento do Errei
+        val logs = dao.allReviews().associateBy { it.cardId }
+        assertTrue(logs.getValue(a.id).unknown)
+        assertEquals(false, logs.getValue(b.id).unknown)
+        assertEquals(mapOf(a.id to 1), repo.observeUnknownCounts(deckId).first())
+    }
+
+    @Test fun `guardar explicacao numa ficha de nota vale para a nota e as irmas`() = runBlocking {
+        val deckId = repo.importDeck(listOf("D"), cards(1)).deckId
+        val single = dao.cardsOfDeck(deckId).single()
+        repo.saveNote(deckId, null, NoteType.CLOZE, "{{c1::a}} e {{c2::b}}", "", "", emptyList(), reverse = false)
+        val clozes = dao.cardsOfDeck(deckId).filter { it.noteId != null }
+        assertEquals(2, clozes.size)
+
+        repo.saveExplanation(clozes.first(), "Porque sim.")
+        assertTrue(dao.cardsOfDeck(deckId).filter { it.noteId != null }.all { it.explanation == "Porque sim." })
+        assertEquals("Porque sim.", repo.allNotes().single().explanation)
+        assertEquals("", dao.card(single.id)!!.explanation) // a ficha avulsa não muda
+
+        repo.saveExplanation(single, "Outra.")
+        assertEquals("Outra.", dao.card(single.id)!!.explanation)
+    }
 }

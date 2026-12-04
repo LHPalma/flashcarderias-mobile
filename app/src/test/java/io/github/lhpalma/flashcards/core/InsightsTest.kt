@@ -58,4 +58,20 @@ class InsightsTest {
         val r = retentionBy(listOf(Answer(1, 1, at(1), 3, false, guessed = true), Answer(2, 1, at(1), 3, false))) { listOf("x") }
         assertEquals(Retention(1, 2), r.getValue("x"))
     }
+
+    @Test fun `separa esqueci de nao sabia e lista as fichas com mais nao sei`() {
+        val answers = listOf(
+            Answer(1, 1, at(1, 9), 1, wasNew = false), // esqueceu (já sabia)
+            Answer(1, 1, at(1, 9, 2), 3, wasNew = false), // mesma ficha no mesmo dia: não conta de novo
+            Answer(2, 1, at(1), 1, wasNew = true, unknown = true), // nunca soube (ficha nova)
+            Answer(2, 1, at(1, 12, 1), 1, wasNew = false, unknown = true), // de novo no mesmo dia: conta uma vez
+            Answer(2, 1, at(2), 1, wasNew = false, unknown = true), // outro dia: conta
+            Answer(3, 1, at(2), 1, wasNew = true), // ficha nova errada sem "não sei": não é "esqueci"
+            Answer(4, 1, at(3), 1, wasNew = false, unknown = true),
+        )
+        val m = misses(answers)
+        assertEquals(1, m.forgot)
+        assertEquals(3, m.neverKnew)
+        assertEquals(listOf(2L to 2, 4L to 1), m.topNeverKnew)
+    }
 }

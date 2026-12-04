@@ -28,6 +28,9 @@ class FlashcardsApp : Application() {
     val secrets: Secrets by lazy { Secrets(this) }
     /** Gerador de fichas com IA. É `var` para os testes trocarem por um que fala com um servidor falso. */
     var generator: io.github.lhpalma.flashcards.ai.CardGenerator = io.github.lhpalma.flashcards.ai.CardGenerator()
+
+    /** "Explicar com IA" no modo aprender. Também é `var` para os testes. */
+    var explainer: io.github.lhpalma.flashcards.ai.Explainer = io.github.lhpalma.flashcards.ai.Explainer()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     override fun onCreate() {

@@ -101,7 +101,10 @@ class ScreenshotTest {
         repo.saveCard(en, null, "O que são δ(G), Δ(G) e o grau médio d(G)?", "δ = grau mínimo, Δ = grau máximo, d(G) = 2m/n", listOf("grafos"))
         repo.importDeck(
             listOf("Idiomas", "Francês"),
-            listOf(ParsedCard("bonjour", "olá", listOf("saudações")), ParsedCard("merci", "obrigado", listOf("saudações"))),
+            listOf(
+                ParsedCard("bonjour", "olá", listOf("saudações"), "Vale para o dia todo. À noite, ao chegar, diga \"bonsoir\"; para se despedir, \"bonne nuit\"."),
+                ParsedCard("merci", "obrigado", listOf("saudações")),
+            ),
         )
         val anat = repo.importDeck(
             listOf("Anatomia"),
@@ -225,7 +228,6 @@ class ScreenshotTest {
         shot("05e-generate-review")
         rule.onNodeWithText("SALVAR 2 FICHAS").performClick()
         waitText("fichas geradas com IA")
-        api.shutdown()
         shot("05f-deck-after-generate")
 
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("δ(G), Δ(G)", substring = true))
@@ -283,5 +285,45 @@ class ScreenshotTest {
         rule.mainClock.advanceTimeBy(800)
         waitText("VERSO · LACUNA 1")
         shot("12-cloze-back")
+
+        // "Não sei": o modo aprender mostra a explicação da ficha. Sem explicação, a IA (servidor falso) explica e a
+        // explicação fica guardada na ficha.
+        rule.onNodeWithContentDescription("Sair do estudo").performClick()
+        waitText("DISTRIBUIÇÃO POR ESTÁGIO")
+        rule.onNodeWithContentDescription("Voltar").performClick()
+        waitDesc("Abrir deck Francês")
+        rule.onNodeWithContentDescription("Abrir deck Francês").performScrollTo().performClick()
+        waitText("DISTRIBUIÇÃO POR ESTÁGIO")
+        rule.onNodeWithText("▶ ESTUDAR", substring = true).performClick()
+        waitText("? NÃO SEI")
+        rule.onNodeWithText("? NÃO SEI").performClick()
+        rule.mainClock.advanceTimeBy(800)
+        waitText("APRENDER")
+        rule.onNodeWithText("ENTENDA").assertExists()
+        shot("13-learn")
+
+        app.explainer = io.github.lhpalma.flashcards.ai.Explainer(api.url("/").toString().trimEnd('/'))
+        val explanation = "Merci é o agradecimento do dia a dia. Para agradecer muito, diga merci beaucoup; a resposta comum é de rien."
+        api.enqueue(
+            okhttp3.mockwebserver.MockResponse().setHeader("content-type", "application/json").setBody(
+                """{"id":"msg_2","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":${kotlinx.serialization.json.JsonPrimitive(explanation)}}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":20}}""",
+            ),
+        )
+        rule.onNodeWithText("▶ ENTENDI, PRÓXIMA").performClick()
+        rule.mainClock.advanceTimeBy(800)
+        waitText("? NÃO SEI")
+        rule.onNodeWithText("? NÃO SEI").performClick()
+        rule.mainClock.advanceTimeBy(800)
+        waitText("ESTA FICHA AINDA NÃO TEM EXPLICAÇÃO")
+        shot("13b-learn-empty")
+        rule.onNodeWithText("EXPLICAR COM IA").performClick()
+        waitText("EXPLICAÇÃO DA IA")
+        shot("13c-learn-ai")
+        rule.onNodeWithText("GUARDAR NA FICHA").performClick()
+        waitText("ENTENDA")
+        val fr = runBlocking { app.db.dao().allCards().associateBy { it.front } }
+        check(fr.getValue("merci").explanation == explanation) { "a explicação da IA não foi guardada" }
+        check(runBlocking { app.db.dao().allReviews() }.count { it.unknown } == 1) { "o \"não sei\" de bonjour não ficou no histórico" }
+        api.shutdown()
     }
 }

@@ -1,14 +1,7 @@
 package io.github.lhpalma.flashcards.ai
 
-import com.anthropic.client.okhttp.AnthropicOkHttpClient
 import com.anthropic.core.JsonValue
-import com.anthropic.errors.AnthropicIoException
-import com.anthropic.errors.AnthropicServiceException
-import com.anthropic.errors.BadRequestException
-import com.anthropic.errors.InternalServerException
-import com.anthropic.errors.PermissionDeniedException
-import com.anthropic.errors.RateLimitException
-import com.anthropic.errors.UnauthorizedException
+import com.anthropic.errors.AnthropicException
 import com.anthropic.models.beta.messages.BetaBase64PdfSource
 import com.anthropic.models.beta.messages.BetaContentBlockParam
 import com.anthropic.models.beta.messages.BetaJsonOutputFormat
@@ -37,11 +30,7 @@ class CardGenerator(private val baseUrl: String? = null) {
     }
 
     suspend fun generate(apiKey: String, text: String?, pdf: ByteArray?, count: Int): Outcome = withContext(Dispatchers.IO) {
-        val client = AnthropicOkHttpClient.builder()
-            .apiKey(apiKey)
-            .apply { baseUrl?.let { baseUrl(it) } }
-            .timeout(Duration.ofMinutes(5)) // material longo pode levar alguns minutos
-            .build()
+        val client = aiClient(apiKey, baseUrl, Duration.ofMinutes(5)) // material longo pode levar alguns minutos
         try {
             val content = buildList {
                 if (pdf != null) {
@@ -77,21 +66,8 @@ class CardGenerator(private val baseUrl: String? = null) {
             val cards = runCatching { parseAiCards(json) }.getOrNull()
                 ?: return@withContext Outcome.Failed("A resposta veio num formato inesperado. Tente de novo.")
             if (cards.isEmpty()) Outcome.Failed("Não saíram fichas desse material.") else Outcome.Cards(cards)
-        } catch (e: UnauthorizedException) {
-            Outcome.Failed("Chave da API inválida. Confira a chave em Ajustes.")
-        } catch (e: PermissionDeniedException) {
-            Outcome.Failed("Esta chave não tem permissão para usar o modelo.")
-        } catch (e: RateLimitException) {
-            Outcome.Failed("Limite de uso da API atingido. Tente de novo em alguns minutos.")
-        } catch (e: BadRequestException) {
-            Outcome.Failed("A API recusou o pedido (o PDF pode ser grande demais): ${e.message}")
-        } catch (e: InternalServerException) {
-            Outcome.Failed("O serviço está instável agora. Tente de novo em instantes.")
-        } catch (e: AnthropicServiceException) {
-            val billing = e.type().map { it.toString().contains("billing", ignoreCase = true) }.orElse(false)
-            Outcome.Failed(if (billing) "Sem créditos na conta da Anthropic." else "Erro da API (${e.statusCode()}): ${e.message}")
-        } catch (e: AnthropicIoException) {
-            Outcome.Failed("Sem conexão com a API. Confira a internet e tente de novo.")
+        } catch (e: AnthropicException) {
+            Outcome.Failed(aiFailure(e, "A API recusou o pedido (o PDF pode ser grande demais)"))
         } finally {
             client.close()
         }

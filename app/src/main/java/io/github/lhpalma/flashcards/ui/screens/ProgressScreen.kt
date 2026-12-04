@@ -47,6 +47,7 @@ import io.github.lhpalma.flashcards.core.DAY_MS
 import io.github.lhpalma.flashcards.core.forecast
 import io.github.lhpalma.flashcards.core.formatSeconds
 import io.github.lhpalma.flashcards.core.timeStats
+import io.github.lhpalma.flashcards.core.misses
 import io.github.lhpalma.flashcards.core.DayStat
 import io.github.lhpalma.flashcards.core.MIN_RETENTION_SAMPLE
 import io.github.lhpalma.flashcards.core.Retention
@@ -102,6 +103,9 @@ data class Insights(
     val avgMs: Int? = null, // tempo médio por resposta (nulo = ainda sem respostas medidas)
     val slowest: List<Pair<String, Int>> = emptyList(), // frente da ficha → tempo médio
     val todo: Int = 0, // fichas para hoje
+    val forgot: Int = 0, // erros de quem já sabia (30 dias)
+    val neverKnew: Int = 0, // "Não sei" (30 dias)
+    val topNeverKnew: List<Pair<String, Int>> = emptyList(), // frente da ficha → vezes que abriu com "Não sei"
 )
 
 class ProgressViewModel(app: FlashcardsApp) : ViewModel() {
@@ -117,6 +121,7 @@ class ProgressViewModel(app: FlashcardsApp) : ViewModel() {
     ) { answers, decks, cards, counts ->
         val fronts = cards.associate { it.id to it.front }
         val time = timeStats(answers)
+        val miss = misses(answers)
         val names = decks.associate { it.id.toString() to it.name }
         val tags = cards.associate { it.id to it.tags }
         Insights(
@@ -135,6 +140,9 @@ class ProgressViewModel(app: FlashcardsApp) : ViewModel() {
             avgMs = time?.avgMs,
             slowest = time?.slowest.orEmpty().mapNotNull { (id, ms) -> fronts[id]?.let { it to ms } },
             todo = counts.values.sumOf { it.todo },
+            forgot = miss.forgot,
+            neverKnew = miss.neverKnew,
+            topNeverKnew = miss.topNeverKnew.mapNotNull { (id, n) -> fronts[id]?.let { it to n } },
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), Insights())
     // A conta muda quando há revisão nova ou quando o dia vira.
@@ -237,6 +245,7 @@ fun ProgressScreen(onBack: () -> Unit) {
         if (insights.loaded) {
             ForecastPanel(insights.forecast)
             RetentionPanel(insights)
+            MissesPanel(insights)
             TimePanel(insights)
         }
     }
@@ -376,6 +385,41 @@ private fun RetentionPanel(insights: Insights) {
             if (insights.byTag.isNotEmpty()) {
                 Label("Por tag · as mais fracas primeiro", onPanel = true)
                 for ((tag, r) in insights.byTag.take(8)) RetentionRow("#$tag", r)
+            }
+        }
+    }
+}
+
+/**
+ * Erros dos últimos 30 dias, separados: "esqueci" (sabia e não lembrou: revisar mais vezes) e "não sabia" (abriu com
+ * "Não sei": precisa entender, não só repetir). Lista as fichas com mais "Não sei", que pedem uma boa explicação.
+ */
+@Composable
+private fun MissesPanel(insights: Insights) {
+    val lcd = LocalLcd.current
+    Panel(gap = 12.dp) {
+        Label("Erros · últimos 30 dias", onPanel = true, heading = true)
+        if (insights.forgot + insights.neverKnew == 0) {
+            Text("Nenhum erro de ficha já aprendida e nenhum \"não sei\" neste período.", style = Type.mono(14.sp), color = lcd.pm)
+            return@Panel
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(Modifier.weight(1f)) {
+                Seg(insights.forgot, digits = 0, size = 40.sp, onPanel = true)
+                Label("Esqueci · sabia e não lembrou", onPanel = true)
+            }
+            Column(Modifier.weight(1f)) {
+                Seg(insights.neverKnew, digits = 0, size = 40.sp, onPanel = true)
+                Label("Não sabia · tocou em não sei", onPanel = true)
+            }
+        }
+        if (insights.topNeverKnew.isNotEmpty()) {
+            Label("Mais \"não sei\" · vale escrever uma explicação", onPanel = true)
+            for ((front, n) in insights.topNeverKnew) {
+                Row(Modifier.semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.Bottom) {
+                    Text(front, style = Type.mono(14.sp, 0.04.em), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text("${n}×", style = Type.mono(13.sp, 0.06.em), color = lcd.pm)
+                }
             }
         }
     }
