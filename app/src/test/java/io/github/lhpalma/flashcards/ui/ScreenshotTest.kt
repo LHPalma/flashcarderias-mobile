@@ -320,9 +320,9 @@ class ScreenshotTest {
         waitText("EXPLICAÇÃO DA IA")
         shot("13c-learn-ai")
         rule.onNodeWithText("GUARDAR NA FICHA").performClick()
-        waitText("ENTENDA")
-        val fr = runBlocking { app.db.dao().allCards().associateBy { it.front } }
-        check(fr.getValue("merci").explanation == explanation) { "a explicação da IA não foi guardada" }
+        // Espera a gravação no banco (o texto "ENTENDA" sozinho não serve: o rodapé "LEIA, ENTENDA E SIGA" já está na tela).
+        rule.waitUntil(10_000) { runBlocking { app.db.dao().allCards() }.any { it.front == "merci" && it.explanation == explanation } }
+        rule.waitUntil(10_000) { rule.onAllNodesWithText("ENTENDA").fetchSemanticsNodes().isNotEmpty() }
         check(runBlocking { app.db.dao().allReviews() }.count { it.unknown } == 1) { "o \"não sei\" de bonjour não ficou no histórico" }
         api.shutdown()
     }
