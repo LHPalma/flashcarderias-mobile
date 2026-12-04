@@ -121,6 +121,7 @@ data class DeckUi(
     val counts: DeckCounts = DeckCounts.EMPTY,
     val notes: Map<Long, Note> = emptyMap(),
     val fsrs: Boolean = false, // mostra a chance de lembrar de cada ficha
+    val unknown: Map<Long, Int> = emptyMap(), // quantas vezes cada ficha foi aberta com "Não sei"
 ) {
     fun noteOf(c: Card): Note? = c.noteId?.let { notes[it] }
 }
@@ -134,8 +135,10 @@ class DeckViewModel(private val app: FlashcardsApp, private val deckId: Long) : 
         repo.observeGroups(),
         repo.observeCardsOfDeck(deckId),
         repo.observeCounts(clock(20_000)).map { it[deckId] ?: DeckCounts.EMPTY },
-        combine(repo.observeNotesOfDeck(deckId), repo.observeSettings()) { list, s -> list.associateBy { it.id } to (s.algorithm == Algorithm.FSRS) },
-    ) { deck, groups, cards, counts, (notes, fsrs) -> DeckUi(true, deck, groups, cards, counts, notes, fsrs) }
+        combine(repo.observeNotesOfDeck(deckId), repo.observeSettings(), repo.observeUnknownCounts(deckId)) { list, s, unknown ->
+            Triple(list.associateBy { it.id }, s.algorithm == Algorithm.FSRS, unknown)
+        },
+    ) { deck, groups, cards, counts, (notes, fsrs, unknown) -> DeckUi(true, deck, groups, cards, counts, notes, fsrs, unknown) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DeckUi())
 
     /**
@@ -344,7 +347,7 @@ fun DeckScreen(
                 item(key = "empty") { EmptyText(if (all.isEmpty()) "Deck vazio. Crie a primeira ficha." else "Nenhuma ficha encontrada.") }
             } else {
                 items(shown, key = { it.second.id }) { (n, c) ->
-                    CardRow(n, c, ui.noteOf(c), now, ui.fsrs) { editing = c; editorOpen = true }
+                    CardRow(n, c, ui.noteOf(c), now, ui.fsrs, ui.unknown[c.id] ?: 0) { editing = c; editorOpen = true }
                 }
             }
             item(key = "end") { Spacer(Modifier.height(8.dp)) }
@@ -426,7 +429,7 @@ private fun ExamPanel(exam: Long, cards: List<Card>, now: Long, onRemove: () -> 
 }
 
 @Composable
-private fun CardRow(n: Int, c: Card, note: Note?, now: Long, fsrs: Boolean, onClick: () -> Unit) {
+private fun CardRow(n: Int, c: Card, note: Note?, now: Long, fsrs: Boolean, unknown: Int, onClick: () -> Unit) {
     val lcd = LocalLcd.current
     val shape = RoundedCornerShape(10.dp)
     Column(
@@ -448,6 +451,8 @@ private fun CardRow(n: Int, c: Card, note: Note?, now: Long, fsrs: Boolean, onCl
                 }
                 if (fsrs) recallChance(c.srs, now)?.let { append(" · LEMBRA ${Math.round(it * 100)}%") }
                 if (isLeech(c.lapses)) append(" · ERRADA ${c.lapses}×")
+                // "Esqueci" (errou depois de saber) e "nunca soube" (abriu com "Não sei") pedem remédios diferentes.
+                if (unknown > 0) append(" · NÃO SABIA ${unknown}×")
                 if (c.explanation.isNotBlank()) append(" · + POR QUÊ")
                 if (c.tags.isNotEmpty()) append(" · " + c.tags.joinToString(" · "))
             }.up(),

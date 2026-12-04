@@ -7,7 +7,36 @@ import java.time.temporal.ChronoUnit
 import kotlin.math.roundToInt
 
 /** Uma resposta do histórico, reduzida ao que as estatísticas usam. */
-data class Answer(val cardId: Long, val deckId: Long, val ts: Long, val grade: Int, val wasNew: Boolean, val durationMs: Int = 0, val guessed: Boolean = false)
+data class Answer(
+    val cardId: Long,
+    val deckId: Long,
+    val ts: Long,
+    val grade: Int,
+    val wasNew: Boolean,
+    val durationMs: Int = 0,
+    val guessed: Boolean = false,
+    val unknown: Boolean = false,
+)
+
+/** Os erros de um período, separados: [forgot] (tentou lembrar e errou) e [neverKnew] ("Não sei"). */
+data class Misses(
+    val forgot: Int,
+    val neverKnew: Int,
+    val topNeverKnew: List<Pair<Long, Int>>, // fichas com mais "Não sei": cardId → vezes
+)
+
+/** Separa "esqueci" de "nunca soube". Um "Não sei" conta uma vez por ficha e por dia, como na retenção. */
+fun misses(answers: List<Answer>, top: Int = 5): Misses {
+    val firstOfDay = answers.groupBy { it.cardId to dayKey(it.ts) }.map { (_, l) -> l.minBy { it.ts } }
+    val unknown = firstOfDay.filter { it.unknown }
+    return Misses(
+        forgot = firstOfDay.count { it.grade == 1 && !it.unknown && !it.wasNew },
+        neverKnew = unknown.size,
+        topNeverKnew = unknown.groupingBy { it.cardId }.eachCount().entries
+            .sortedWith(compareByDescending<Map.Entry<Long, Int>> { it.value }.thenBy { it.key })
+            .take(top).map { it.key to it.value },
+    )
+}
 
 data class Retention(val passed: Int, val total: Int) {
     val pct: Int get() = if (total == 0) 0 else (passed * 100.0 / total).roundToInt()

@@ -82,9 +82,13 @@ import io.github.lhpalma.flashcards.core.findNode
 import io.github.lhpalma.flashcards.core.formatCountdown
 import io.github.lhpalma.flashcards.core.pickNext
 import io.github.lhpalma.flashcards.core.subtreeDeckIds
+import io.github.lhpalma.flashcards.ai.Explainer
 import io.github.lhpalma.flashcards.data.Card
 import io.github.lhpalma.flashcards.data.Note
 import io.github.lhpalma.flashcards.ui.components.MathText
+import io.github.lhpalma.flashcards.ui.components.DialogTitle
+import io.github.lhpalma.flashcards.ui.components.Hint
+import io.github.lhpalma.flashcards.ui.components.LcdDialog
 import io.github.lhpalma.flashcards.ui.components.Chip
 import io.github.lhpalma.flashcards.ui.components.EmptyText
 import io.github.lhpalma.flashcards.ui.components.IconKey
@@ -126,6 +130,12 @@ data class StudyUi(
     val typed: String = "", // o que foi digitado para a ficha da vez
     val guessed: Boolean = false, // "acertei, mas chutei" marcado para a ficha da vez
     val notes: Map<Long, Note> = emptyMap(), // notas das fichas (lacunas, invertidas)
+    val learning: Boolean = false, // "Não sei": a ficha da vez virou no modo aprender
+    val unknownCount: Int = 0, // quantos "Não sei" nesta sessão
+    val hasKey: Boolean = false, // há chave da API nos Ajustes (mostra "Explicar com IA")
+    val deckNames: Map<Long, String> = emptyMap(), // contexto para a explicação da IA
+    val ai: ExplainState = ExplainState.Idle, // explicação da IA da ficha da vez
+    val editing: String? = null, // explicação sendo escrita (o diálogo fica aberto enquanto não é nulo)
 ) {
     /**
      * Qual ficha vem agora: uma ficha que você errou (1 min) ou achou difícil (6 min) só volta quando esse
@@ -151,6 +161,14 @@ data class StudyUi(
             tag != null -> "Nada para estudar agora com essa tag ■"
             else -> "Nada para estudar agora ■"
         }
+}
+
+/** A explicação pedida à IA no modo aprender. */
+sealed interface ExplainState {
+    data object Idle : ExplainState
+    data object Busy : ExplainState
+    data class Done(val text: String) : ExplainState
+    data class Failed(val message: String) : ExplainState
 }
 
 /**
@@ -215,6 +233,7 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
                     total = queue.size, now = now, mode = repo.settings().learningMode, scheduler = repo.settings().scheduler, studyMode = studyMode, tag = tag,
                     typeDecks = repo.typeAnswerDecks(),
                     notes = repo.allNotes().associateBy { n -> n.id },
+                    deckNames = app.db.dao().decks().associate { d -> d.id to d.name },
                 )
             }
             markShown()
@@ -222,11 +241,66 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
         viewModelScope.launch {
             repo.observeSettings().collect { s -> ui.update { it.copy(mode = s.learningMode, scheduler = s.scheduler) } }
         }
+        viewModelScope.launch {
+            app.secrets.apiKey.collect { k -> ui.update { it.copy(hasKey = k != null) } }
+        }
     }
 
     fun flip() = ui.update { if (it.current != null) it.copy(flipped = true) else it }
 
     fun type(text: String) = ui.update { it.copy(typed = text) }
+
+    /** "Não sei": vira a ficha no modo aprender (a resposta e a explicação em destaque, sem as notas). */
+    fun dontKnow() = ui.update { if (it.current != null && !it.flipped) it.copy(flipped = true, learning = true, guessed = false) else it }
+
+    /** "Entendi, próxima": o "Não sei" conta como Errei, então a ficha volta em 1 minuto para você tentar lembrar. */
+    fun understood() {
+        if (ui.value.learning) grade(1)
+    }
+
+    /** Pede ao Claude uma explicação da ficha da vez (só com a chave dos Ajustes, e só quando a pessoa toca). */
+    fun explainWithAi() {
+        val s = ui.value
+        val card = s.current ?: return
+        val key = app.secrets.apiKey.value ?: return
+        if (s.ai == ExplainState.Busy) return
+        ui.update { it.copy(ai = ExplainState.Busy) }
+        viewModelScope.launch {
+            val out = app.explainer.explain(key, card.front, card.back, s.deckNames[card.deckId], card.tags)
+            val state = when (out) {
+                is Explainer.Outcome.Text -> ExplainState.Done(out.text)
+                is Explainer.Outcome.Failed -> ExplainState.Failed(out.message)
+            }
+            // Se a pessoa já passou para outra ficha, a resposta não vale mais.
+            ui.update { cur -> if (cur.current?.id == card.id && cur.learning) cur.copy(ai = state) else cur }
+        }
+    }
+
+    fun editExplanation(start: String) = ui.update { it.copy(editing = start) }
+
+    fun typeExplanation(text: String) = ui.update { if (it.editing != null) it.copy(editing = text) else it }
+
+    fun cancelExplanation() = ui.update { it.copy(editing = null) }
+
+    /** Guarda a explicação na ficha (ou na nota, e então em todas as fichas dela) para as próximas vezes. */
+    fun saveExplanation(text: String) {
+        val card = ui.value.current ?: return
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            repo.saveExplanation(card, clean)
+            ui.update { s ->
+                val sameNote = { c: Card -> c.id == card.id || (card.noteId != null && c.noteId == card.noteId) }
+                val notes = card.noteId?.let { id -> s.notes[id]?.let { n -> s.notes + (id to n.copy(explanation = clean)) } } ?: s.notes
+                s.copy(
+                    cards = s.cards.mapValues { (_, c) -> if (sameNote(c)) c.copy(explanation = clean) else c },
+                    notes = notes,
+                    editing = null,
+                    ai = ExplainState.Idle,
+                )
+            }
+        }
+    }
 
     fun toggleGuess() = ui.update { if (it.flipped && !it.practice) it.copy(guessed = !it.guessed) else it }
 
@@ -243,7 +317,7 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
         viewModelScope.launch {
             try {
                 val now = System.currentTimeMillis()
-                val updated = repo.gradeCard(current.id, g, now, answerDuration(shownAt, now), ui.value.guessed)
+                val updated = repo.gradeCard(current.id, g, now, answerDuration(shownAt, now), ui.value.guessed, unknown = ui.value.learning)
                 change { s ->
                     val rest = s.queue.filter { it != updated.id }
                     // Fichas ainda em aprendizado e com prazo curto voltam ao fim da fila desta sessão.
@@ -259,6 +333,10 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
                         typed = "",
                         guessed = false,
                         now = System.currentTimeMillis(),
+                        unknownCount = s.unknownCount + if (s.learning) 1 else 0,
+                        learning = false,
+                        ai = ExplainState.Idle,
+                        editing = null,
                     )
                 }
             } finally {
@@ -277,6 +355,10 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
             missed = if (!correct && id !in s.missed) s.missed + id else s.missed,
             flipped = false,
             typed = "",
+            unknownCount = s.unknownCount + if (s.learning) 1 else 0,
+            learning = false,
+            ai = ExplainState.Idle,
+            editing = null,
         )
     }
 }
@@ -357,6 +439,7 @@ private fun SessionDone(ui: StudyUi, leave: @Composable androidx.compose.foundat
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for ((g, label) in grades) Label("$label ${t.getValue(g)}", color = GradeColors.fg(g))
             }
+            if (ui.unknownCount > 0) Label("Não sabia ${ui.unknownCount} · contam como Errei", onPanel = true)
             if (ui.practice) Label("Treino: o agendamento das fichas não mudou.", onPanel = true)
             if (ui.missed.isNotEmpty()) {
                 Label("Fichas que você errou (${ui.missed.size})", onPanel = true)
@@ -408,7 +491,15 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
             .onKeyEvent { e ->
                 if (e.type != KeyEventType.KeyUp) return@onKeyEvent false
                 if (ui.typing && !ui.flipped) return@onKeyEvent false // digitando: as teclas são do campo
+                if (ui.learning) {
+                    // Modo aprender: só "Entendi, próxima".
+                    return@onKeyEvent when (e.key) {
+                        HwKey.Spacebar, HwKey.Enter, HwKey.NumPadEnter, HwKey.One, HwKey.NumPad1 -> { vm.understood(); true }
+                        else -> false
+                    }
+                }
                 when (e.key) {
+                    HwKey.N -> { vm.dontKnow(); true } // N de "não sei"
                     HwKey.Spacebar, HwKey.Enter, HwKey.NumPadEnter -> { vm.flip(); true }
                     HwKey.One, HwKey.NumPad1 -> { if (ui.flipped) grade(1); true }
                     HwKey.Two, HwKey.NumPad2 -> { if (ui.flipped) grade(if (ui.practice) 3 else 2); true }
@@ -428,9 +519,18 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
                         style = Type.mono(18.sp, 0.04.em), capitalization = KeyboardCapitalization.None,
                         autoFocus = true, onDone = vm::flip,
                     )
-                    Key("▶ Conferir", vm::flip, variant = KeyVariant.BAR)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Key("? Não sei", vm::dontKnow, Modifier.weight(1f), KeyVariant.OUTLINE)
+                        Key("▶ Conferir", vm::flip, Modifier.weight(1.6f))
+                    }
                 } else if (!ui.flipped) {
-                    Key("▶ Mostrar resposta", vm::flip, variant = KeyVariant.BAR)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Key("? Não sei", vm::dontKnow, Modifier.weight(1f), KeyVariant.OUTLINE)
+                        Key("▶ Mostrar resposta", vm::flip, Modifier.weight(1.6f))
+                    }
+                } else if (ui.learning) {
+                    Key("▶ Entendi, próxima", vm::understood, variant = KeyVariant.BAR)
+                    if (!ui.practice) Label("Conta como Errei: a ficha volta em 1 minuto para você tentar lembrar")
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (ui.practice) {
@@ -500,26 +600,87 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
                                 .semantics { liveRegion = LiveRegionMode.Polite },
                         ) {
                             CompositionLocalProvider(LocalContentColor provides lcd.panel) {
-                                FaceHeader(listOfNotNull("Verso", kind).joinToString(" · "), tag, lcd.panel)
+                                FaceHeader(listOfNotNull(if (ui.learning) "Aprender" else "Verso", kind).joinToString(" · "), tag, lcd.panel)
                                 Column {
                                     if (cloze == null) {
                                         MathText(listOf("> ${current.front}" to false), Type.mono(13.sp, 0.06.em), Modifier.padding(bottom = 12.dp))
                                     }
-                                    if (check != null) TypedCheck(check, ui.typed.isBlank())
+                                    if (check != null && !ui.learning) TypedCheck(check, ui.typed.isBlank())
                                     if (cloze != null) {
                                         ClozeText(clozeRender(cloze.front, current.ord, reveal = true), lcd.panel, lcd.back, hidden = false)
                                         if (cloze.back.isNotBlank()) MathText(listOf(cloze.back to false), Type.mono(15.sp), Modifier.padding(bottom = 12.dp))
                                     } else {
                                         CardText(current.back, 28.sp)
                                     }
-                                    if (current.explanation.isNotBlank()) Explanation(current.explanation)
+                                    if (ui.learning) {
+                                        LearnPanel(current, ui, vm)
+                                    } else if (current.explanation.isNotBlank()) {
+                                        Explanation(current.explanation)
+                                    }
                                 }
-                                Text("QUÃO BEM VOCÊ LEMBROU?", style = Type.mono(13.sp, 0.12.em))
+                                Text(if (ui.learning) "LEIA, ENTENDA E SIGA █" else "QUÃO BEM VOCÊ LEMBROU?", style = Type.mono(13.sp, 0.12.em))
                             }
                         }
                     }
                 }
             }
+        }
+        ui.editing?.let { text -> ExplanationDialog(text, vm::typeExplanation, { vm.saveExplanation(text) }, vm::cancelExplanation) }
+    }
+}
+
+/**
+ * Modo aprender: a explicação da ficha em destaque. Sem explicação, a pessoa escreve uma (funciona sem chave de API)
+ * ou, se tiver chave, pede ao Claude; a da IA só fica na ficha se ela tocar em "Guardar na ficha".
+ */
+@Composable
+private fun LearnPanel(card: Card, ui: StudyUi, vm: StudyViewModel) {
+    val ai = ui.ai
+    when {
+        card.explanation.isNotBlank() -> Explanation(card.explanation, title = "Entenda", prominent = true)
+        ai is ExplainState.Done -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Explanation(ai.text, title = "Explicação da IA", prominent = true)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Key("Guardar na ficha", { vm.saveExplanation(ai.text) }, Modifier.weight(1f), compact = true)
+                Key("Editar", { vm.editExplanation(ai.text) }, Modifier.weight(1f), KeyVariant.OUTLINE, compact = true)
+            }
+        }
+        else -> Column(
+            Modifier
+                .fillMaxWidth()
+                .border(width = 2.dp, color = LocalContentColor.current.copy(alpha = 0.35f), shape = RoundedCornerShape(10.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("ESTA FICHA AINDA NÃO TEM EXPLICAÇÃO", style = Type.mono(11.sp, 0.16.em))
+            Text(
+                "Escreva com suas palavras o porquê da resposta: explicar ajuda a aprender, e o texto aparece nas próximas vezes.",
+                style = Type.mono(14.sp),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Key("✎ Escrever", { vm.editExplanation("") }, Modifier.weight(1f), KeyVariant.OUTLINE, compact = true)
+                if (ui.hasKey) {
+                    val busy = ai == ExplainState.Busy
+                    Key(if (busy) "Explicando…" else "Explicar com IA", vm::explainWithAi, Modifier.weight(1f), KeyVariant.OUTLINE, compact = true, enabled = !busy)
+                }
+            }
+            if (ai is ExplainState.Failed) Text(ai.message, style = Type.mono(13.sp))
+        }
+    }
+}
+
+/** Escrever (ou ajustar) a explicação da ficha durante o estudo. */
+@Composable
+private fun ExplanationDialog(text: String, onChange: (String) -> Unit, onSave: () -> Unit, onClose: () -> Unit) {
+    LcdDialog(onClose) {
+        DialogTitle("Explicação da ficha")
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LcdField("Explicação / por quê", text, onChange, singleLine = false, minLines = 4, style = Type.mono(16.sp), autoFocus = true)
+            Hint("O raciocínio, um exemplo ou um jeito de lembrar. Fórmulas entre \\( e \\) aparecem desenhadas.")
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Key("Cancelar", onClose, Modifier.weight(1f), KeyVariant.OUTLINE)
+            Key("Guardar ▮", onSave, Modifier.weight(1f), enabled = text.isNotBlank())
         }
     }
 }
@@ -577,18 +738,18 @@ private fun TypedCheck(check: AnswerCheck, empty: Boolean) {
     }
 }
 
-/** O "por quê" da resposta, separado por um fio, no verso da ficha. */
+/** O "por quê" da resposta, separado por um fio, no verso da ficha. [prominent] no modo aprender: fio mais forte e letra maior. */
 @Composable
-private fun Explanation(text: String) {
+private fun Explanation(text: String, title: String = "Por quê", prominent: Boolean = false) {
     Column(
         Modifier
             .fillMaxWidth()
-            .border(width = 2.dp, color = LocalContentColor.current.copy(alpha = 0.35f), shape = RoundedCornerShape(10.dp))
+            .border(width = if (prominent) 3.dp else 2.dp, color = LocalContentColor.current.copy(alpha = if (prominent) 0.7f else 0.35f), shape = RoundedCornerShape(10.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text("POR QUÊ", style = Type.mono(11.sp, 0.16.em))
-        MathText(listOf(text to false), Type.mono(15.sp))
+        Text(title.up(), style = Type.mono(11.sp, 0.16.em))
+        MathText(listOf(text to false), Type.mono(if (prominent) 17.sp else 15.sp))
     }
 }
 
