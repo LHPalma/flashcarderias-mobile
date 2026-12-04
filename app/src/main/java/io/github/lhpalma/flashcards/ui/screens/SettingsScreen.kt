@@ -103,9 +103,9 @@ class SettingsViewModel(private val app: FlashcardsApp) : ViewModel() {
         ReminderScheduler.apply(app, repo.settings())
     }
 
-    suspend fun writeBackup(uri: Uri) {
+    suspend fun writeBackup(uri: Uri, zip: Boolean) {
         status.value = try {
-            app.files.writeText(uri, repo.encodeBackup(repo.exportBackup()))
+            app.backups.save(uri, zip)
             repo.markBackup()
             "Backup salvo."
         } catch (e: Exception) {
@@ -115,8 +115,7 @@ class SettingsViewModel(private val app: FlashcardsApp) : ViewModel() {
 
     fun restore(uri: Uri) = viewModelScope.launch {
         status.value = try {
-            val data = repo.decodeBackup(app.files.readText(uri))
-            repo.importBackup(data)
+            app.backups.restore(uri)
             repo.markBackup() // os dados agora são iguais ao arquivo restaurado
             ReminderScheduler.apply(app, repo.settings()) // o backup traz os ajustes do lembrete
             dbBytes.value = app.files.databaseBytes()

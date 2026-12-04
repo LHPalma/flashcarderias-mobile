@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -30,24 +31,33 @@ inline fun <reified VM : ViewModel> appViewModel(key: String? = null, crossinlin
 
 const val TXT_TYPES_HINT = "text/*"
 val TXT_TYPES = arrayOf("text/plain", "text/*", "text/tab-separated-values", "text/csv", "application/octet-stream")
-val JSON_TYPES = arrayOf("application/json", "text/*", "application/octet-stream")
+val JSON_TYPES = arrayOf("application/json", "application/zip", "text/*", "application/octet-stream")
 
-/** Nome do arquivo de backup do dia, igual ao do app web. */
-fun backupFileName(): String = "flashcards-backup-${LocalDate.now()}.json"
+/** Nome do arquivo de backup do dia, igual ao do app web. Com imagens, `.zip`. */
+fun backupFileName(zip: Boolean = false): String = "flashcards-backup-${LocalDate.now()}.${if (zip) "zip" else "json"}"
 
 fun pad(n: Int, len: Int) = n.toString().padStart(len, '0')
 
 /**
- * Seletor "salvar como" do Android para o backup em JSON. Devolve a função que abre o seletor.
- * [write] recebe o endereço escolhido e grava o arquivo.
+ * Seletor "salvar como" do Android para o backup: em JSON ou, se alguma ficha tiver imagem, em `.zip`. Devolve a
+ * função que abre o seletor. [write] recebe o endereço escolhido e se é zip, e grava o arquivo.
  */
 @Composable
-fun rememberBackupSaver(write: suspend (android.net.Uri) -> Unit): () -> Unit {
+fun rememberBackupSaver(write: suspend (android.net.Uri, Boolean) -> Unit): () -> Unit {
     val scope = rememberCoroutineScope()
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) scope.launch { write(uri) }
+    val app = LocalContext.current.applicationContext as FlashcardsApp
+    val json = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) scope.launch { write(uri, false) }
     }
-    return { launcher.launch(backupFileName()) }
+    val zip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) scope.launch { write(uri, true) }
+    }
+    return {
+        scope.launch {
+            val withMedia = app.backups.needsZip()
+            (if (withMedia) zip else json).launch(backupFileName(withMedia))
+        }
+    }
 }
 
 /** Lembrete discreto de backup na tela inicial. Só aparece quando existe estudo a proteger. */

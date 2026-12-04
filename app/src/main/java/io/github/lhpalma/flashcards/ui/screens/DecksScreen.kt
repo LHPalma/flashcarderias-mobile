@@ -137,9 +137,9 @@ class DecksViewModel(private val app: FlashcardsApp) : ViewModel() {
         }
     }
 
-    suspend fun writeBackup(uri: Uri) {
+    suspend fun writeBackup(uri: Uri, zip: Boolean) {
         try {
-            app.files.writeText(uri, repo.encodeBackup(repo.exportBackup()))
+            app.backups.save(uri, zip)
             repo.markBackup()
             status.value = "Backup salvo."
         } catch (e: Exception) {

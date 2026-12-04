@@ -5,6 +5,9 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import io.github.lhpalma.flashcards.data.AppDatabase
+import io.github.lhpalma.flashcards.data.BackupArchive
+import io.github.lhpalma.flashcards.data.MediaStore
+import io.github.lhpalma.flashcards.data.mediaRefs
 import io.github.lhpalma.flashcards.data.Repository
 import io.github.lhpalma.flashcards.data.ThemeId
 import io.github.lhpalma.flashcards.reminder.ReminderScheduler
@@ -26,6 +29,8 @@ class FlashcardsApp : Application() {
     val prefs: AppPrefs by lazy { AppPrefs(this) }
     val files: Files by lazy { Files(this) }
     val secrets: Secrets by lazy { Secrets(this) }
+    val media: MediaStore by lazy { MediaStore(this) }
+    val backups: Backups by lazy { Backups(this) }
     /** Gerador de fichas com IA. É `var` para os testes trocarem por um que fala com um servidor falso. */
     var generator: io.github.lhpalma.flashcards.ai.CardGenerator = io.github.lhpalma.flashcards.ai.CardGenerator()
 
@@ -40,6 +45,8 @@ class FlashcardsApp : Application() {
             val s = repo.settings()
             if (s.reminderEnabled) runCatching { ReminderScheduler.apply(this@FlashcardsApp, s, replace = false) }
         }
+        // Apaga as imagens que nenhuma ficha usa mais (ficha excluída, imagem trocada).
+        scope.launch(Dispatchers.IO) { runCatching { media.cleanup(repo.usedMedia()) } }
     }
 }
 
@@ -119,6 +126,25 @@ class Files(private val context: Context) {
             ?: throw IllegalStateException("Não consegui salvar o arquivo.")
     }
 
+    fun open(uri: Uri): java.io.InputStream =
+        context.contentResolver.openInputStream(uri) ?: throw IllegalStateException("Não consegui abrir o arquivo.")
+
+    /** Abre o arquivo para gravar do zero. */
+    fun openWrite(uri: Uri): java.io.OutputStream =
+        context.contentResolver.openOutputStream(uri, "wt") ?: throw IllegalStateException("Não consegui salvar o arquivo.")
+
+    /** Os primeiros [n] bytes do arquivo (menos, se ele for menor). */
+    fun head(uri: Uri, n: Int): ByteArray = open(uri).use { input ->
+        val buf = ByteArray(n)
+        var got = 0
+        while (got < n) {
+            val r = input.read(buf, got, n - got)
+            if (r < 0) break
+            got += r
+        }
+        buf.copyOf(got)
+    }
+
     fun displayName(uri: Uri): String =
         runCatching {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
@@ -130,6 +156,34 @@ class Files(private val context: Context) {
     fun databaseBytes(): Long {
         val main = context.getDatabasePath(AppDatabase.NAME)
         return listOf(main, java.io.File(main.path + "-wal"), java.io.File(main.path + "-shm")).sumOf { if (it.exists()) it.length() else 0L }
+    }
+}
+
+/**
+ * Backup completo em arquivo. Sem imagens nas fichas, é o JSON de sempre (abre também no app web); com imagens, um
+ * `.zip` com o JSON e as imagens.
+ */
+class Backups(private val app: FlashcardsApp) {
+    /** Alguma ficha tem imagem guardada? Então o backup vai em `.zip`. */
+    suspend fun needsZip(): Boolean = withContext(Dispatchers.IO) { app.repo.usedMedia().any { app.media.file(it) != null } }
+
+    suspend fun save(uri: Uri, zip: Boolean) {
+        val backup = app.repo.exportBackup()
+        val json = app.repo.encodeBackup(backup)
+        if (!zip) return app.files.writeText(uri, json)
+        withContext(Dispatchers.IO) {
+            val media = backup.mediaRefs().sorted().mapNotNull { app.media.file(it) }
+            app.files.openWrite(uri).use { BackupArchive.write(it, json, media) }
+        }
+    }
+
+    /** Lê o backup (JSON ou `.zip`), guarda as imagens dele e substitui os dados atuais. */
+    suspend fun restore(uri: Uri) = withContext(Dispatchers.IO) {
+        val head = app.files.head(uri, 4)
+        if (!BackupArchive.isZip(head)) return@withContext app.repo.importBackup(app.repo.decodeBackup(app.files.readText(uri)))
+        val backup = app.repo.decodeBackup(app.files.open(uri).use { BackupArchive.readJson(it) })
+        app.files.open(uri).use { input -> BackupArchive.forEachMedia(input) { name, bytes -> app.media.write(name, bytes) } }
+        app.repo.importBackup(backup)
     }
 }
 

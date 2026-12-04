@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import io.github.lhpalma.flashcards.core.imageRefs
 import kotlinx.serialization.json.Json
 import java.util.Locale
 
@@ -500,6 +501,10 @@ class Repository(private val db: AppDatabase) {
 
     /** Muda sempre que há uma revisão nova: serve para refazer a conta do lembrete. */
     fun observeReviewCount() = dao.observeReviewCount()
+
+    /** Imagens usadas por alguma ficha ou nota. */
+    suspend fun usedMedia(): Set<String> = (dao.allCards().flatMap { listOf(it.front, it.back, it.explanation) } +
+        dao.allNotes().flatMap { listOf(it.front, it.back, it.explanation) }).flatMapTo(mutableSetOf()) { imageRefs(it) }
 
     /* ---------- backup ---------- */
 
