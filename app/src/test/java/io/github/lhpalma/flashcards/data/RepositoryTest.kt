@@ -509,4 +509,21 @@ class RepositoryTest {
         repo.gradeCard(byId[1], 1, now)
         assertEquals(setOf(byId[0], byId[1]), repo.studiedToday(listOf(deckId), now))
     }
+
+    @Test fun `embaralhado, a ficha original vem antes da invertida`() = runBlocking {
+        val deck = repo.createDeck("D")
+        for (w in listOf("dog", "cat", "bird", "fish")) repo.saveNote(deck, null, NoteType.BASIC, w, "$w-pt", "", emptyList(), reverse = true)
+        repo.saveSettings(Settings(newPerDay = 20, burySiblings = false))
+        val start = 1_000_000_000_000L
+        val firsts = HashSet<String>()
+        for (d in 0 until 10) {
+            val q = repo.buildQueue(listOf(deck), start + d * DAY_MS)
+            assertEquals(8, q.size)
+            firsts += q.first().front
+            for (w in listOf("dog", "cat", "bird", "fish")) {
+                assertTrue(q.indexOfFirst { it.front == w } < q.indexOfFirst { it.front == "$w-pt" })
+            }
+        }
+        assertTrue(firsts.size > 1) // a ordem muda de um dia para o outro
+    }
 }
