@@ -329,6 +329,24 @@ class Repository(private val db: AppDatabase) {
     }
 
     /** Cria ([card] nulo) ou edita uma ficha. */
+    /**
+     * Guarda uma explicação (por exemplo, a que a IA escreveu no modo aprender). Numa ficha de nota, vai para a nota
+     * e para todas as fichas dela, como quando se edita a nota.
+     */
+    suspend fun saveExplanation(card: Card, text: String) = db.withTransaction {
+        val noteId = card.noteId
+        if (noteId != null) {
+            dao.setNoteExplanation(noteId, text)
+            dao.setNoteCardsExplanation(noteId, text)
+        } else {
+            dao.setCardExplanation(card.id, text)
+        }
+    }
+
+    /** Quantas vezes cada ficha do deck foi aberta com "Não sei". */
+    fun observeUnknownCounts(deckId: Long): Flow<Map<Long, Int>> =
+        dao.observeUnknownCounts(deckId).map { rows -> rows.associate { it.cardId to it.n } }
+
     suspend fun saveCard(deckId: Long, card: Card?, front: String, back: String, tags: List<String>, explanation: String = "") {
         if (card != null) {
             val current = dao.card(card.id) ?: return
@@ -399,8 +417,11 @@ class Repository(private val db: AppDatabase) {
     suspend fun cramCards(deckIds: List<Long>?, tag: String? = null): List<Card> =
         scopeCards(deckIds, tag).sortedBy { it.id }
 
-    /** Registra a resposta, atualiza o agendamento e devolve o cartão atualizado. */
-    suspend fun gradeCard(cardId: Long, grade: Grade, now: Long, durationMs: Int = 0, guessed: Boolean = false): Card {
+    /**
+     * Registra a resposta, atualiza o agendamento e devolve o cartão atualizado. [unknown] é o "Não sei": agenda como
+     * Errei e fica marcado no histórico.
+     */
+    suspend fun gradeCard(cardId: Long, grade: Grade, now: Long, durationMs: Int = 0, guessed: Boolean = false, unknown: Boolean = false): Card {
         val scheduler = settings().scheduler
         return db.withTransaction {
             val card = dao.card(cardId) ?: throw IllegalStateException("Cartão não encontrado")
@@ -411,7 +432,7 @@ class Repository(private val db: AppDatabase) {
             val next = card.withSrs(capped)
             dao.updateCard(next)
             dao.insertReview(
-                ReviewLog(cardId = cardId, deckId = card.deckId, ts = now, grade = grade, wasNew = card.state == CardState.NEW, durationMs = durationMs, guessed = guessed),
+                ReviewLog(cardId = cardId, deckId = card.deckId, ts = now, grade = grade, wasNew = card.state == CardState.NEW, durationMs = durationMs, guessed = guessed && !unknown, unknown = unknown),
             )
             next
         }

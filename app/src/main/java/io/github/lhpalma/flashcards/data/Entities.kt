@@ -129,6 +129,9 @@ data class ReviewLog(
     /** "Acertei, mas chutei": a nota é a que foi escolhida, mas o agendamento usou Difícil. */
     @ColumnInfo(defaultValue = "0")
     val guessed: Boolean = false,
+    /** "Não sei": a ficha foi aberta no modo aprender, sem tentativa de lembrar. A nota é 1 (Errei). */
+    @ColumnInfo(defaultValue = "0")
+    val unknown: Boolean = false,
 )
 
 /** Chave/valor (configurações, estado do backup), com o valor em JSON. */

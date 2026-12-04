@@ -29,6 +29,8 @@ data class CardInfo(val id: Long, val deckId: Long, val front: String, val tags:
 /** Ficha que veio de uma nota, reduzida ao que a regra das irmãs usa. */
 data class NoteCardRow(val id: Long, val deckId: Long, val noteId: Long, val state: CardState, val due: Long)
 
+data class CardCount(val cardId: Long, val n: Int)
+
 @Dao
 interface FlashDao {
     /* ---------- decks ---------- */
@@ -227,7 +229,7 @@ interface FlashDao {
     @Query("SELECT COUNT(*) FROM reviews WHERE ts > :after")
     suspend fun reviewsAfter(after: Long): Int
 
-    @Query("SELECT cardId, deckId, ts, grade, wasNew, durationMs, guessed FROM reviews WHERE ts >= :since")
+    @Query("SELECT cardId, deckId, ts, grade, wasNew, durationMs, guessed, unknown FROM reviews WHERE ts >= :since")
     fun observeAnswersSince(since: Long): Flow<List<Answer>>
 
     @Query("SELECT id, deckId, front, tags, state, due FROM cards")
@@ -238,6 +240,19 @@ interface FlashDao {
 
     @Query("SELECT * FROM reviews")
     suspend fun allReviews(): List<ReviewLog>
+
+    /** Quantas vezes cada ficha do deck foi aberta com "Não sei". */
+    @Query("SELECT cardId, COUNT(*) AS n FROM reviews WHERE deckId = :deckId AND unknown = 1 GROUP BY cardId")
+    fun observeUnknownCounts(deckId: Long): Flow<List<CardCount>>
+
+    @Query("UPDATE cards SET explanation = :text WHERE id = :cardId")
+    suspend fun setCardExplanation(cardId: Long, text: String)
+
+    @Query("UPDATE cards SET explanation = :text WHERE noteId = :noteId")
+    suspend fun setNoteCardsExplanation(noteId: Long, text: String)
+
+    @Query("UPDATE notes SET explanation = :text WHERE id = :noteId")
+    suspend fun setNoteExplanation(noteId: Long, text: String)
 
     @Query("DELETE FROM reviews WHERE deckId = :deckId")
     suspend fun deleteReviewsOfDeck(deckId: Long)
