@@ -4,6 +4,7 @@ import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import io.github.lhpalma.flashcards.core.NewOrder
 import io.github.lhpalma.flashcards.core.Algorithm
 import io.github.lhpalma.flashcards.core.CardState
 import io.github.lhpalma.flashcards.core.SchedulerConfig
@@ -161,6 +162,8 @@ data class Settings(
     val algorithm: Algorithm = Algorithm.CLASSIC,
     /** FSRS: chance de lembrar que cada revisão mira (0,70 a 0,97). */
     val retention: Double = 0.9,
+    /** Fichas novas embaralhadas ou na ordem do deck. */
+    val newOrder: NewOrder = NewOrder.RANDOM,
 ) {
     val scheduler: SchedulerConfig get() = SchedulerConfig(learningMode, algorithm, retention)
 }

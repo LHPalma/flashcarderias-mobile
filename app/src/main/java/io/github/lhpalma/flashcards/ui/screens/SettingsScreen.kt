@@ -44,6 +44,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import io.github.lhpalma.flashcards.BuildConfig
 import io.github.lhpalma.flashcards.FlashcardsApp
+import io.github.lhpalma.flashcards.core.NewOrder
 import io.github.lhpalma.flashcards.core.Algorithm
 import io.github.lhpalma.flashcards.core.LearningMode
 import io.github.lhpalma.flashcards.core.ago
@@ -204,6 +205,18 @@ fun SettingsScreen(onBack: () -> Unit) {
             Hint(
                 if (s.algorithm == Algorithm.FSRS) "FSRS: o algoritmo do Anki moderno. Estima a chance de lembrar cada ficha pelo seu histórico e costuma pedir menos revisões para a mesma retenção. Dá para voltar ao clássico a qualquer hora."
                 else "Clássico: o agendamento original do app, inspirado no SM-2. O FSRS costuma pedir menos revisões para a mesma retenção.",
+            )
+        }
+
+        OutlineBox(gap = 10.dp) {
+            Label("Ordem das fichas novas", heading = true)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Choice("Embaralhadas", s.newOrder == NewOrder.RANDOM, { vm.update { it.copy(newOrder = NewOrder.RANDOM) } }, Modifier.weight(1f))
+                Choice("Ordem do deck", s.newOrder == NewOrder.ADDED, { vm.update { it.copy(newOrder = NewOrder.ADDED) } }, Modifier.weight(1f))
+            }
+            Hint(
+                if (s.newOrder == NewOrder.ADDED) "Na ordem em que as fichas foram criadas ou importadas: bom para decks em ordem didática (definições antes dos teoremas). As revisões continuam embaralhadas."
+                else "A ordem muda a cada dia (no mesmo dia, sair e entrar mantém a ordem). As revisões também vêm embaralhadas.",
             )
         }
 

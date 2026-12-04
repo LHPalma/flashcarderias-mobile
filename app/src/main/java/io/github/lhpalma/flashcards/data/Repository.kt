@@ -1,6 +1,9 @@
 package io.github.lhpalma.flashcards.data
 
 import androidx.room.withTransaction
+import io.github.lhpalma.flashcards.core.dayNumber
+import io.github.lhpalma.flashcards.core.dailyShuffle
+import io.github.lhpalma.flashcards.core.NewOrder
 import io.github.lhpalma.flashcards.core.BackupFacts
 import io.github.lhpalma.flashcards.core.CardState
 import io.github.lhpalma.flashcards.core.DAY_MS
@@ -389,12 +392,18 @@ class Repository(private val db: AppDatabase) {
             all.filter { it.id in studied }.mapNotNullTo(seen) { it.noteId }
         }
         fun bury(list: List<Card>) = if (settings.burySiblings) skipSiblings(list, { it.noteId }, seen) else list
-        val reviews = bury(all.filter { it.state == CardState.REVIEW && isDue(it, now) }.sortedBy { it.due })
+        // As revisões do dia vêm embaralhadas (a ordem muda a cada dia, não a cada vez que se entra na sessão).
+        val day = dayNumber(now)
+        // As fichas de uma nota embaralham juntas (mesma chave) e, entre elas, a original (ord 0) vem antes da
+        // invertida ou da lacuna 1 antes da 2: é a que fica quando as irmãs são adiadas.
+        fun shuffled(list: List<Card>) = dailyShuffle(list.sortedWith(compareBy({ it.ord }, { it.id })), day) { c -> c.noteId?.let { -it } ?: c.id }
+        val reviews = bury(shuffled(all.filter { it.state == CardState.REVIEW && isDue(it, now) }))
         val startedToday = dao.newStarted(startOfDay(now)).associate { it.deckId to it.n }
         val exams = dao.decks().associate { it.id to it.examDate }
         val newLeft = all.filter { it.state == CardState.NEW }.groupingBy { it.deckId }.eachCount()
         fun perDay(deckId: Long) = examNewBudget(settings.newPerDay, newLeft[deckId] ?: 0, now, exams[deckId])
-        val fresh = bury(all.filter { it.state == CardState.NEW }.sortedBy { it.id })
+        val newCards = all.filter { it.state == CardState.NEW }.sortedBy { it.id }
+        val fresh = bury(if (settings.newOrder == NewOrder.RANDOM) shuffled(newCards) else newCards)
             .groupBy { it.deckId }
             .mapValues { (deckId, list) -> list.take(maxOf(0, perDay(deckId) - (startedToday[deckId] ?: 0))) }
             .values.flatten()
@@ -407,15 +416,21 @@ class Repository(private val db: AppDatabase) {
         return if (tag == null) all else all.filter { tag in it.tags }
     }
 
-    /** Fichas que você errou hoje (para o treino "só as que errei"), na ordem em que foram criadas. */
+    /** Fichas que você errou hoje (para o treino "só as que errei"), embaralhadas na ordem do dia. */
     suspend fun missedToday(deckIds: List<Long>?, now: Long, tag: String? = null): List<Card> {
         val missed = dao.missedSince(startOfDay(now)).toHashSet()
-        return scopeCards(deckIds, tag).filter { it.id in missed }.sortedBy { it.id }
+        return dailyShuffle(scopeCards(deckIds, tag).filter { it.id in missed }, dayNumber(now)) { it.id }
     }
 
-    /** Todas as fichas do escopo (para a revisão rápida), na ordem em que foram criadas. */
-    suspend fun cramCards(deckIds: List<Long>?, tag: String? = null): List<Card> =
-        scopeCards(deckIds, tag).sortedBy { it.id }
+    /** Todas as fichas do escopo (para a revisão rápida), embaralhadas na ordem do dia. */
+    suspend fun cramCards(deckIds: List<Long>?, tag: String? = null, now: Long = System.currentTimeMillis()): List<Card> =
+        dailyShuffle(scopeCards(deckIds, tag), dayNumber(now)) { it.id }
+
+    /** Fichas do escopo já respondidas hoje (para o contador da sessão contar o dia, e não só a sessão). */
+    suspend fun studiedToday(deckIds: List<Long>?, now: Long, tag: String? = null): Set<Long> {
+        val studied = dao.studiedSince(startOfDay(now)).toHashSet()
+        return scopeCards(deckIds, tag).mapNotNullTo(HashSet()) { c -> c.id.takeIf { it in studied } }
+    }
 
     /**
      * Registra a resposta, atualiza o agendamento e devolve o cartão atualizado. [unknown] é o "Não sei": agenda como

@@ -68,7 +68,15 @@ class AppPrefs(context: Context) {
         get() = runCatching { ThemeId.valueOf(sp.getString(KEY_THEME, null) ?: "") }.getOrDefault(ThemeId.AMBER)
         set(value) = sp.edit().putString(KEY_THEME, value.name).apply()
 
+    /** Progresso dos treinos (revisão rápida, erradas de hoje), para continuar de onde parou. */
+    fun practiceProgress(key: String): String? = sp.getString("$KEY_PRACTICE$key", null)
+
+    fun setPracticeProgress(key: String, value: String?) = sp.edit().apply {
+        if (value == null) remove("$KEY_PRACTICE$key") else putString("$KEY_PRACTICE$key", value)
+    }.apply()
+
     private companion object {
+        const val KEY_PRACTICE = "practice/"
         const val KEY_COLLAPSED = "collapsed"
         const val KEY_THEME = "theme"
     }
