@@ -2,6 +2,7 @@ name: App Android
 
 on:
   push:
+    branches: [main] # nas outras branches, o pull_request já testa (não roda duas vezes)
   pull_request:
   workflow_dispatch:
 
