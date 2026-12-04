@@ -240,7 +240,9 @@ class ScreenshotTest {
         rule.onNodeWithText("[+] NOVA FICHA").performClick()
         waitText("NOVA FICHA")
         rule.onNodeWithText("LACUNAS").performClick()
-        rule.onNodeWithContentDescription("Texto").performTextInput("A mitocôndria produz {{ATP}} por {{respiração celular}}.")
+        rule.onNodeWithContentDescription("Texto").performTextInput("A mitocôndria produz {{ATP}} por {{respiração celular}}: \\(C_6H_{12}O_6 + 6O_2 \\to 6CO_2\\).")
+        // Com fórmula, o editor mostra a prévia (a WebView do KaTeX; no Robolectric ela não desenha, só entra na tela).
+        rule.onNodeWithText("PRÉVIA DAS FÓRMULAS").assertExists()
         shot("06b-cloze-editor")
         rule.onNodeWithText("CANCELAR").performClick()
         rule.onNodeWithContentDescription("Voltar").performClick()

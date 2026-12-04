@@ -36,6 +36,7 @@ O teste `ScreenshotTest` percorre o app com dados de exemplo e salva uma imagem 
   - **Fichas problemáticas:** o deck avisa quais foram erradas 6 vezes ou mais e lista só elas, para reescrever.
   - **Decks intercalados:** no "Estudar tudo" e no estudo de grupo, as fichas vêm em rodízio entre os decks (`core/Queue.kt`).
   - **Lacunas (cloze):** um texto com trechos escondidos (`{{assim}}` ou `{{c1::resposta::dica}}`, como no Anki); cada lacuna vira uma ficha (`core/Notes.kt`).
+  - **Fórmulas LaTeX:** `\( … \)` no meio do texto e `\[ … \]` em destaque, como no Anki, desenhadas pelo KaTeX embutido no app (funciona sem internet; `\ce{…}` para química). O editor mostra a prévia. A WebView só desenha: o texto da ficha entra escapado e nada carrega da rede (`core/Math.kt`, `ui/components/MathText.kt`, `assets/katex`).
   - **Ficha invertida:** opção do editor que cria também a ficha verso → frente.
   - **Fichas irmãs:** a invertida e as outras lacunas de um texto ficam para outro dia, para uma não entregar a resposta da outra (ajuste "Fichas da mesma nota").
   - **Retenção real, previsão e tempo** (no Progresso): retenção por deck e por tag nos últimos 30 dias, revisões previstas para os próximos 30 dias e tempo de resposta (média, sessão de hoje, fichas mais lentas) (`core/Insights.kt`).
