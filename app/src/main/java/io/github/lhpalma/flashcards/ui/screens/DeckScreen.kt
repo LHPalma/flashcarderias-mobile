@@ -63,6 +63,8 @@ import io.github.lhpalma.flashcards.core.weekdayIndex
 import io.github.lhpalma.flashcards.core.NoteType
 import io.github.lhpalma.flashcards.core.clozeNumbers
 import io.github.lhpalma.flashcards.core.normalizeCloze
+import io.github.lhpalma.flashcards.core.clozeRender
+import io.github.lhpalma.flashcards.core.hasMath
 import io.github.lhpalma.flashcards.core.wrapCloze
 import io.github.lhpalma.flashcards.core.StudyMode
 import io.github.lhpalma.flashcards.core.naturalCompare
@@ -100,6 +102,9 @@ import io.github.lhpalma.flashcards.ui.components.Seg
 import io.github.lhpalma.flashcards.ui.components.Page
 import io.github.lhpalma.flashcards.ui.components.up
 import io.github.lhpalma.flashcards.ui.theme.LocalLcd
+import io.github.lhpalma.flashcards.ui.components.MathText
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.material3.LocalContentColor
 import io.github.lhpalma.flashcards.ui.theme.Type
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -540,6 +545,11 @@ private fun NoteEditor(card: Card?, note: Note?, noteCards: Int, onSave: (NoteDr
             LcdField("Explicação / por quê (opcional)", explanation, { explanation = it }, singleLine = false, minLines = 2, style = Type.mono(16.sp))
             Hint("Raciocínio, fonte ou exemplo. Aparece depois da resposta.")
         }
+        MathPreview(
+            if (type == NoteType.CLOZE) listOf(clozeRender(normalizeCloze(clozeText.text), 0, reveal = true), listOf(back to false))
+            else listOf(listOf(front to false), listOf(back to false)),
+            explanation,
+        )
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             LcdField("Tags", tags, { tags = it }, style = Type.mono(17.sp, 0.04.em), capitalization = KeyboardCapitalization.None)
             Hint("Separe as tags por espaço.")
@@ -670,5 +680,29 @@ private fun DeckMenu(
             "Excluir deck", "Excluir o deck \"${deck.name}\" e todas as suas fichas? Não dá para desfazer.", "Excluir",
             onConfirm = { onDelete(); onClose() }, onDismiss = { confirm = false },
         )
+    }
+}
+
+/**
+ * Prévia das fórmulas LaTeX enquanto se escreve: só aparece quando algum campo tem `\( … \)` ou `\[ … \]`, e mostra
+ * os campos como vão aparecer no estudo (no cloze, com as lacunas preenchidas).
+ */
+@Composable
+private fun MathPreview(fields: List<List<Pair<String, Boolean>>>, explanation: String) {
+    val all = fields + listOf(listOf(explanation to false))
+    val shown = all.filter { f -> f.joinToString("") { it.first }.isNotBlank() }
+    if (shown.none { f -> hasMath(f.joinToString("") { it.first }) }) return
+    val lcd = LocalLcd.current
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(lcd.panel, RoundedCornerShape(10.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        CompositionLocalProvider(LocalContentColor provides lcd.pt) {
+            Text("PRÉVIA DAS FÓRMULAS", style = Type.mono(11.sp, 0.16.em), color = lcd.pm)
+            for (f in shown) MathText(f, Type.lcd(22.sp).copy(lineHeight = 24.sp))
+        }
     }
 }

@@ -84,6 +84,7 @@ import io.github.lhpalma.flashcards.core.pickNext
 import io.github.lhpalma.flashcards.core.subtreeDeckIds
 import io.github.lhpalma.flashcards.data.Card
 import io.github.lhpalma.flashcards.data.Note
+import io.github.lhpalma.flashcards.ui.components.MathText
 import io.github.lhpalma.flashcards.ui.components.Chip
 import io.github.lhpalma.flashcards.ui.components.EmptyText
 import io.github.lhpalma.flashcards.ui.components.IconKey
@@ -483,7 +484,7 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
                             CompositionLocalProvider(LocalContentColor provides lcd.pt) {
                                 FaceHeader(listOfNotNull("Frente", kind).joinToString(" · "), tag, lcd.pm)
                                 if (cloze != null) {
-                                    ClozeText(clozeRender(cloze.front, current.ord, reveal = false), lcd.pt, lcd.panel)
+                                    ClozeText(clozeRender(cloze.front, current.ord, reveal = false), lcd.pt, lcd.panel, hidden = true)
                                 } else {
                                     CardText(current.front, 38.sp)
                                 }
@@ -502,12 +503,12 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
                                 FaceHeader(listOfNotNull("Verso", kind).joinToString(" · "), tag, lcd.panel)
                                 Column {
                                     if (cloze == null) {
-                                        Text("> ${current.front}", style = Type.mono(13.sp, 0.06.em), modifier = Modifier.padding(bottom = 12.dp))
+                                        MathText(listOf("> ${current.front}" to false), Type.mono(13.sp, 0.06.em), Modifier.padding(bottom = 12.dp))
                                     }
                                     if (check != null) TypedCheck(check, ui.typed.isBlank())
                                     if (cloze != null) {
-                                        ClozeText(clozeRender(cloze.front, current.ord, reveal = true), lcd.panel, lcd.back)
-                                        if (cloze.back.isNotBlank()) Text(cloze.back, style = Type.mono(15.sp), modifier = Modifier.padding(bottom = 12.dp))
+                                        ClozeText(clozeRender(cloze.front, current.ord, reveal = true), lcd.panel, lcd.back, hidden = false)
+                                        if (cloze.back.isNotBlank()) MathText(listOf(cloze.back to false), Type.mono(15.sp), Modifier.padding(bottom = 12.dp))
                                     } else {
                                         CardText(current.back, 28.sp)
                                     }
@@ -587,16 +588,17 @@ private fun Explanation(text: String) {
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text("POR QUÊ", style = Type.mono(11.sp, 0.16.em))
-        Text(text, style = Type.mono(15.sp))
+        MathText(listOf(text to false), Type.mono(15.sp))
     }
 }
 
 /**
  * Texto de lacunas com o trecho da vez destacado (invertido: [markBg] de fundo, [markFg] na letra). O tamanho da
- * letra diminui em textos longos, que são comuns em lacunas (um parágrafo de livro, por exemplo).
+ * letra diminui em textos longos, que são comuns em lacunas (um parágrafo de livro, por exemplo). Com [hidden], o
+ * destaque é a dica da lacuna escondida (texto, mesmo dentro de uma fórmula).
  */
 @Composable
-private fun ClozeText(parts: List<Pair<String, Boolean>>, markBg: androidx.compose.ui.graphics.Color, markFg: androidx.compose.ui.graphics.Color) {
+private fun ClozeText(parts: List<Pair<String, Boolean>>, markBg: androidx.compose.ui.graphics.Color, markFg: androidx.compose.ui.graphics.Color, hidden: Boolean) {
     val length = parts.sumOf { it.first.length }
     val size = when {
         length > 220 -> 20.sp
@@ -604,18 +606,14 @@ private fun ClozeText(parts: List<Pair<String, Boolean>>, markBg: androidx.compo
         length > 60 -> 28.sp
         else -> 34.sp
     }
-    val text = buildAnnotatedString {
-        for ((t, mark) in parts) {
-            if (mark) withStyle(SpanStyle(background = markBg, color = markFg)) { append(t) } else append(t)
-        }
-    }
-    Text(text, style = Type.lcd(size).copy(lineHeight = size * 1.15), modifier = Modifier.padding(vertical = 14.dp))
+    MathText(parts, Type.lcd(size).copy(lineHeight = size * 1.15), Modifier.padding(vertical = 14.dp), markBg, markFg, maskIsText = hidden)
 }
 
 @Composable
 private fun CardText(text: String, size: androidx.compose.ui.unit.TextUnit) {
     // O texto da ficha fica como foi escrito: em caixa-alta, δ vira Δ, n vira N, "Co" vira "CO" (a notação perde o sentido).
-    Text(text, style = Type.lcd(size).copy(lineHeight = size * 1.02), modifier = Modifier.padding(vertical = 14.dp))
+    // Fórmulas entre \( \) ou \[ \] são desenhadas pelo KaTeX.
+    MathText(listOf(text to false), Type.lcd(size).copy(lineHeight = size * 1.02), Modifier.padding(vertical = 14.dp))
 }
 
 /** Tecla de resposta: nome, prazo que ela vai gerar e de 1 a 4 quadradinhos acesos. */
