@@ -502,7 +502,7 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
                                 FaceHeader(listOfNotNull("Verso", kind).joinToString(" · "), tag, lcd.panel)
                                 Column {
                                     if (cloze == null) {
-                                        Text("> ${current.front}".up(), style = Type.mono(13.sp, 0.06.em), modifier = Modifier.padding(bottom = 12.dp))
+                                        Text("> ${current.front}", style = Type.mono(13.sp, 0.06.em), modifier = Modifier.padding(bottom = 12.dp))
                                     }
                                     if (check != null) TypedCheck(check, ui.typed.isBlank())
                                     if (cloze != null) {
@@ -606,7 +606,7 @@ private fun ClozeText(parts: List<Pair<String, Boolean>>, markBg: androidx.compo
     }
     val text = buildAnnotatedString {
         for ((t, mark) in parts) {
-            if (mark) withStyle(SpanStyle(background = markBg, color = markFg)) { append(t.up()) } else append(t.up())
+            if (mark) withStyle(SpanStyle(background = markBg, color = markFg)) { append(t) } else append(t)
         }
     }
     Text(text, style = Type.lcd(size).copy(lineHeight = size * 1.15), modifier = Modifier.padding(vertical = 14.dp))
@@ -614,7 +614,8 @@ private fun ClozeText(parts: List<Pair<String, Boolean>>, markBg: androidx.compo
 
 @Composable
 private fun CardText(text: String, size: androidx.compose.ui.unit.TextUnit) {
-    Text(text.up(), style = Type.lcd(size).copy(lineHeight = size * 1.02), modifier = Modifier.padding(vertical = 14.dp))
+    // O texto da ficha fica como foi escrito: em caixa-alta, δ vira Δ, n vira N, "Co" vira "CO" (a notação perde o sentido).
+    Text(text, style = Type.lcd(size).copy(lineHeight = size * 1.02), modifier = Modifier.padding(vertical = 14.dp))
 }
 
 /** Tecla de resposta: nome, prazo que ela vai gerar e de 1 a 4 quadradinhos acesos. */

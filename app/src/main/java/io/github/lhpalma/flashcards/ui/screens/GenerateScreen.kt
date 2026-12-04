@@ -246,7 +246,7 @@ private fun SuggestionRow(s: Suggestion, onToggle: () -> Unit) {
             }
             Text(text, style = Type.mono(15.sp))
         } else {
-            Text(c.front.up(), style = Type.lcd(22.sp))
+            Text(c.front, style = Type.lcd(22.sp))
             Text("> ${c.back}", style = Type.mono(14.sp))
         }
         if (c.explanation.isNotBlank()) Text("POR QUÊ: ${c.explanation}", style = Type.mono(12.sp), color = lcd.muted)
