@@ -49,6 +49,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
@@ -61,19 +66,31 @@ import io.github.lhpalma.flashcards.core.GRADE_LABEL
 import io.github.lhpalma.flashcards.core.Grade
 import io.github.lhpalma.flashcards.core.LearningMode
 import io.github.lhpalma.flashcards.core.MIN
+import io.github.lhpalma.flashcards.core.AnswerCheck
+import io.github.lhpalma.flashcards.core.DiffKind
 import io.github.lhpalma.flashcards.core.Next
+import io.github.lhpalma.flashcards.core.SchedulerConfig
+import io.github.lhpalma.flashcards.core.answerDuration
+import io.github.lhpalma.flashcards.core.NoteType
+import io.github.lhpalma.flashcards.core.clozeAnswer
+import io.github.lhpalma.flashcards.core.clozeRender
+import io.github.lhpalma.flashcards.core.compareAnswer
+import io.github.lhpalma.flashcards.core.StudyMode
+import io.github.lhpalma.flashcards.core.practiceStep
 import io.github.lhpalma.flashcards.core.buildTree
 import io.github.lhpalma.flashcards.core.findNode
 import io.github.lhpalma.flashcards.core.formatCountdown
 import io.github.lhpalma.flashcards.core.pickNext
-import io.github.lhpalma.flashcards.core.previewLabels
 import io.github.lhpalma.flashcards.core.subtreeDeckIds
 import io.github.lhpalma.flashcards.data.Card
+import io.github.lhpalma.flashcards.data.Note
+import io.github.lhpalma.flashcards.ui.components.Chip
 import io.github.lhpalma.flashcards.ui.components.EmptyText
 import io.github.lhpalma.flashcards.ui.components.IconKey
 import io.github.lhpalma.flashcards.ui.components.Key
 import io.github.lhpalma.flashcards.ui.components.KeyVariant
 import io.github.lhpalma.flashcards.ui.components.Label
+import io.github.lhpalma.flashcards.ui.components.LcdField
 import io.github.lhpalma.flashcards.ui.components.LcdIcons
 import io.github.lhpalma.flashcards.ui.components.Page
 import io.github.lhpalma.flashcards.ui.components.Panel
@@ -101,23 +118,69 @@ data class StudyUi(
     val ahead: Boolean = false, // "Estudar agora": adianta uma ficha que ainda estava esperando o prazo
     val now: Long = System.currentTimeMillis(),
     val mode: LearningMode = LearningMode.FAST,
+    val scheduler: SchedulerConfig = SchedulerConfig(),
+    val studyMode: StudyMode = StudyMode.DUE,
+    val tag: String? = null,
+    val typeDecks: Set<Long> = emptySet(), // decks em que se digita a resposta
+    val typed: String = "", // o que foi digitado para a ficha da vez
+    val guessed: Boolean = false, // "acertei, mas chutei" marcado para a ficha da vez
+    val notes: Map<Long, Note> = emptyMap(), // notas das fichas (lacunas, invertidas)
 ) {
     /**
      * Qual ficha vem agora: uma ficha que você errou (1 min) ou achou difícil (6 min) só volta quando esse
      * prazo passa. Se só restarem essas, mostra a espera em vez de repetir a ficha na hora.
+     * No treino não há prazos: as fichas vêm na ordem da fila.
      */
-    val next: Next get() = pickNext(queue, cards, now, ahead)
+    val next: Next
+        get() = if (studyMode.practice) queue.firstOrNull { it in cards }?.let { Next.Card(it) } ?: Next.Done
+        else pickNext(queue, cards, now, ahead)
     val current: Card? get() = (next as? Next.Card)?.let { cards[it.id] }
     val answered: Int get() = tally.values.sum()
+    val practice: Boolean get() = studyMode.practice
+
+    /** A ficha da vez pede para digitar a resposta antes de virar? */
+    val typing: Boolean get() = current?.deckId?.let { it in typeDecks } == true
+
+    /** "ESTUDANDO", "REVISÃO RÁPIDA · #VERBOS"... */
+    val eyebrow: String get() = studyMode.label + (tag?.let { " · #$it" } ?: "")
+
+    val emptyText: String
+        get() = when {
+            studyMode == StudyMode.MISSED -> "Você não errou nenhuma ficha hoje ■"
+            tag != null -> "Nada para estudar agora com essa tag ■"
+            else -> "Nada para estudar agora ■"
+        }
 }
 
-/** Escopo da rota: "all" (tudo), "g12" (o grupo 12 e tudo dentro dele) ou "5" (o deck 5). */
-class StudyViewModel(private val app: FlashcardsApp, scope: String) : ViewModel() {
+/**
+ * Escopo da rota: "all" (tudo), "g12" (o grupo 12 e tudo dentro dele) ou "5" (o deck 5).
+ * [studyMode] escolhe a sessão (as de hoje, só as erradas, revisão rápida) e [tag] limita a um assunto.
+ */
+class StudyViewModel(private val app: FlashcardsApp, scope: String, private val studyMode: StudyMode, private val tag: String?) : ViewModel() {
     private val repo = app.repo
     val groupId: Long? = if (Regex("^g\\d+$").matches(scope)) scope.drop(1).toLong() else null
     val deckId: Long? = if (scope == "all" || groupId != null) null else scope.toLongOrNull()
     val ui = MutableStateFlow(StudyUi())
     private var busy = false
+
+    // Quando a ficha da vez apareceu, para medir o tempo de resposta. A "apresentação" muda a cada ficha mostrada,
+    // inclusive quando a mesma ficha volta.
+    private var shownKey: Pair<Long?, Int>? = null
+    private var shownAt = 0L
+
+    private fun markShown() {
+        val s = ui.value
+        val key = s.current?.id to s.answered
+        if (key != shownKey) {
+            shownKey = key
+            shownAt = System.currentTimeMillis()
+        }
+    }
+
+    private fun change(f: (StudyUi) -> StudyUi) {
+        ui.update(f)
+        markShown()
+    }
 
     init {
         viewModelScope.launch {
@@ -140,35 +203,47 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String) : ViewModel(
                 }
             }
             val now = System.currentTimeMillis()
-            val queue = repo.buildQueue(deckIds, now)
+            val queue = when (studyMode) {
+                StudyMode.DUE -> repo.buildQueue(deckIds, now, tag)
+                StudyMode.MISSED -> repo.missedToday(deckIds, now, tag)
+                StudyMode.CRAM -> repo.cramCards(deckIds, tag)
+            }
             ui.update {
                 it.copy(
                     title = title, loading = false, queue = queue.map { c -> c.id }, cards = queue.associateBy { c -> c.id },
-                    total = queue.size, now = now, mode = repo.settings().learningMode,
+                    total = queue.size, now = now, mode = repo.settings().learningMode, scheduler = repo.settings().scheduler, studyMode = studyMode, tag = tag,
+                    typeDecks = repo.typeAnswerDecks(),
+                    notes = repo.allNotes().associateBy { n -> n.id },
                 )
             }
+            markShown()
         }
         viewModelScope.launch {
-            repo.observeSettings().collect { s -> ui.update { it.copy(mode = s.learningMode) } }
+            repo.observeSettings().collect { s -> ui.update { it.copy(mode = s.learningMode, scheduler = s.scheduler) } }
         }
     }
 
     fun flip() = ui.update { if (it.current != null) it.copy(flipped = true) else it }
 
-    fun studyAhead() = ui.update { it.copy(ahead = true, now = System.currentTimeMillis()) }
+    fun type(text: String) = ui.update { it.copy(typed = text) }
+
+    fun toggleGuess() = ui.update { if (it.flipped && !it.practice) it.copy(guessed = !it.guessed) else it }
+
+    fun studyAhead() = change { it.copy(ahead = true, now = System.currentTimeMillis()) }
 
     /** Atualiza a hora (para a contagem regressiva e para as fichas que voltam do prazo). */
-    fun tick() = ui.update { it.copy(now = System.currentTimeMillis()) }
+    fun tick() = change { it.copy(now = System.currentTimeMillis()) }
 
     fun grade(g: Grade) {
         val current = ui.value.current ?: return
         if (busy || !ui.value.flipped) return
+        if (studyMode.practice) return practice(current.id, g)
         busy = true
         viewModelScope.launch {
             try {
                 val now = System.currentTimeMillis()
-                val updated = repo.gradeCard(current.id, g, now)
-                ui.update { s ->
+                val updated = repo.gradeCard(current.id, g, now, answerDuration(shownAt, now), ui.value.guessed)
+                change { s ->
                     val rest = s.queue.filter { it != updated.id }
                     // Fichas ainda em aprendizado e com prazo curto voltam ao fim da fila desta sessão.
                     val again = updated.state == CardState.LEARNING && updated.due - now < 20 * MIN
@@ -180,6 +255,8 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String) : ViewModel(
                         missed = if (g == 1 && updated.id !in s.missed) s.missed + updated.id else s.missed,
                         flipped = false,
                         ahead = false,
+                        typed = "",
+                        guessed = false,
                         now = System.currentTimeMillis(),
                     )
                 }
@@ -188,11 +265,25 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String) : ViewModel(
             }
         }
     }
+
+    /** Resposta no treino: nada é gravado no banco. "Errei" (1) volta para o fim da fila; o resto conta como acerto. */
+    private fun practice(id: Long, g: Grade) = change { s ->
+        val correct = g != 1
+        s.copy(
+            queue = practiceStep(s.queue, id, correct),
+            finished = s.finished + if (correct) 1 else 0,
+            tally = s.tally + (g to (s.tally.getValue(g) + 1)),
+            missed = if (!correct && id !in s.missed) s.missed + id else s.missed,
+            flipped = false,
+            typed = "",
+        )
+    }
 }
 
 @Composable
-fun StudyScreen(scope: String, onLeave: () -> Unit) {
-    val vm = appViewModel(key = "study-$scope") { StudyViewModel(it, scope) }
+fun StudyScreen(scope: String, mode: String?, tag: String?, onLeave: () -> Unit) {
+    val studyMode = StudyMode.fromRoute(mode)
+    val vm = appViewModel(key = "study-$scope-${studyMode.route}-$tag") { StudyViewModel(it, scope, studyMode, tag) }
     val ui by vm.ui.collectAsStateWithLifecycle()
     val next = ui.next
     val leave: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = { IconKey(LcdIcons.Close, "Sair do estudo", onLeave) }
@@ -208,18 +299,18 @@ fun StudyScreen(scope: String, onLeave: () -> Unit) {
 
     val current = ui.current
     when {
-        ui.loading -> Page(eyebrow = "ESTUDANDO", title = ui.title, small = true, actions = leave) { EmptyText("Carregando…") }
+        ui.loading -> Page(eyebrow = ui.eyebrow, title = ui.title, small = true, actions = leave) { EmptyText("Carregando…") }
 
         ui.total == 0 -> Page(
-            eyebrow = "ESTUDANDO", title = ui.title, small = true, actions = leave,
+            eyebrow = ui.eyebrow, title = ui.title, small = true, actions = leave,
             bottom = { Key("Voltar", onLeave, variant = KeyVariant.BAR) },
-        ) { EmptyText("Nada para estudar agora ■") }
+        ) { EmptyText(ui.emptyText) }
 
         next is Next.Wait -> {
             val (mm, ss) = formatCountdown(next.nextDue - ui.now)
             val n = next.waiting
             Page(
-                eyebrow = "ESTUDANDO", title = ui.title, small = true, actions = leave,
+                eyebrow = ui.eyebrow, title = ui.title, small = true, actions = leave,
                 bottom = {
                     Key("▶ Estudar agora", vm::studyAhead, Modifier.fillMaxWidth())
                     Key("Terminar por hoje", onLeave, Modifier.fillMaxWidth(), KeyVariant.OUTLINE)
@@ -253,17 +344,19 @@ private fun SessionDone(ui: StudyUi, leave: @Composable androidx.compose.foundat
     val t = ui.tally
     val sum = t.values.sum()
     val pct = if (sum > 0) Math.round((t.getValue(3) + t.getValue(4)) * 100f / sum) else 0
+    val grades = if (ui.practice) listOf(1 to "Errei", 3 to "Acertei") else GRADES.map { it to GRADE_LABEL.getValue(it) }
     Page(
-        eyebrow = "ESTUDANDO", title = ui.title, small = true, actions = leave,
+        eyebrow = ui.eyebrow, title = ui.title, small = true, actions = leave,
         bottom = { Key("▶ Concluir", onLeave, variant = KeyVariant.BAR) },
     ) {
         Panel(gap = 14.dp) {
             Label("Sessão concluída", onPanel = true)
             Seg(pct, digits = 3, size = 72.sp, onPanel = true)
-            Label("% de acerto em $sum revisões", onPanel = true)
+            Label("% de acerto em $sum ${if (ui.practice) "respostas" else "revisões"}", onPanel = true)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (g in GRADES) Label("${GRADE_LABEL.getValue(g)} ${t.getValue(g)}", color = GradeColors.fg(g))
+                for ((g, label) in grades) Label("$label ${t.getValue(g)}", color = GradeColors.fg(g))
             }
+            if (ui.practice) Label("Treino: o agendamento das fichas não mudou.", onPanel = true)
             if (ui.missed.isNotEmpty()) {
                 Label("Fichas que você errou (${ui.missed.size})", onPanel = true)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -279,9 +372,20 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
     val lcd = LocalLcd.current
     val haptics = LocalHapticFeedback.current
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    // Volta o foco para a tela ao virar a ficha (o campo de resposta some), para as teclas 1 a 4 funcionarem.
+    LaunchedEffect(ui.flipped) { if (!ui.typing || ui.flipped) runCatching { focus.requestFocus() } }
+    val note = current.noteId?.let { ui.notes[it] }
+    val cloze = note?.takeIf { it.type == NoteType.CLOZE }
+    // No cloze, a resposta a digitar é só o trecho escondido.
+    val expected = cloze?.let { clozeAnswer(it.front, current.ord) } ?: current.back
+    val check = remember(current.id, ui.flipped, ui.typing) { if (ui.typing && ui.flipped) compareAnswer(ui.typed, expected) else null }
+    val kind = when {
+        cloze != null -> "Lacuna ${current.ord}"
+        note != null && current.ord == 1 -> "Invertida"
+        else -> null
+    }
 
-    val labels = remember(current, ui.flipped, ui.mode) { previewLabels(current.srs, System.currentTimeMillis(), ui.mode) }
+    val labels = remember(current, ui.flipped, ui.scheduler, ui.guessed) { ui.scheduler.labels(current.srs, System.currentTimeMillis(), ui.guessed) }
     val remaining = ui.queue.mapNotNull { ui.cards[it]?.state }
     val n = remaining.count { it == CardState.NEW }
     val a = remaining.count { it == CardState.LEARNING }
@@ -302,24 +406,45 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
             // Teclado físico (Chromebook, tablet com teclado): espaço/Enter mostra a resposta, 1 a 4 respondem.
             .onKeyEvent { e ->
                 if (e.type != KeyEventType.KeyUp) return@onKeyEvent false
+                if (ui.typing && !ui.flipped) return@onKeyEvent false // digitando: as teclas são do campo
                 when (e.key) {
                     HwKey.Spacebar, HwKey.Enter, HwKey.NumPadEnter -> { vm.flip(); true }
                     HwKey.One, HwKey.NumPad1 -> { if (ui.flipped) grade(1); true }
-                    HwKey.Two, HwKey.NumPad2 -> { if (ui.flipped) grade(2); true }
+                    HwKey.Two, HwKey.NumPad2 -> { if (ui.flipped) grade(if (ui.practice) 3 else 2); true }
                     HwKey.Three, HwKey.NumPad3 -> { if (ui.flipped) grade(3); true }
-                    HwKey.Four, HwKey.NumPad4 -> { if (ui.flipped) grade(4); true }
+                    HwKey.Four, HwKey.NumPad4 -> { if (ui.flipped) grade(if (ui.practice) 3 else 4); true }
+                    HwKey.C -> { vm.toggleGuess(); true } // C de "chutei"
                     else -> false
                 }
             },
     ) {
         Page(
-            eyebrow = "ESTUDANDO", title = ui.title, small = true, actions = leave, scroll = false,
+            eyebrow = ui.eyebrow, title = ui.title, small = true, actions = leave, scroll = false,
             bottom = {
-                if (!ui.flipped) {
+                if (!ui.flipped && ui.typing) {
+                    LcdField(
+                        "Sua resposta", ui.typed, vm::type, showLabel = false, placeholder = "> DIGITE A RESPOSTA_",
+                        style = Type.mono(18.sp, 0.04.em), capitalization = KeyboardCapitalization.None,
+                        autoFocus = true, onDone = vm::flip,
+                    )
+                    Key("▶ Conferir", vm::flip, variant = KeyVariant.BAR)
+                } else if (!ui.flipped) {
                     Key("▶ Mostrar resposta", vm::flip, variant = KeyVariant.BAR)
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (g in GRADES) GradeKey(g, labels.getValue(g), Modifier.weight(1f)) { grade(g) }
+                        if (ui.practice) {
+                            // Treino: só "errei" (volta para o fim da fila) e "acertei".
+                            GradeKey(1, "de novo", Modifier.weight(1f), dots = false) { grade(1) }
+                            GradeKey(3, "ok", Modifier.weight(1f), label = "Acertei", dots = false) { grade(3) }
+                        } else {
+                            for (g in GRADES) GradeKey(g, labels.getValue(g), Modifier.weight(1f)) { grade(g) }
+                        }
+                    }
+                    if (!ui.practice) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Chip("? Acertei, mas chutei", ui.guessed, vm::toggleGuess)
+                            if (ui.guessed) Label("Bom e Fácil contam como Difícil", modifier = Modifier.weight(1f))
+                        }
                     }
                 }
             },
@@ -329,6 +454,7 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
                 SegBar(maxOf(1, lit), lcd.ink, lcd.ink.copy(alpha = 0.16f), Modifier.weight(1f))
                 Text("N${pad(n, 2)} A${pad(a, 2)} R${pad(r, 2)}", style = Type.mono(12.sp, 0.1.em))
             }
+            if (ui.practice) Label("Treino: as respostas não mudam o agendamento")
 
             // A ficha vira em 3D ao mostrar a resposta. O "key" muda a cada ficha apresentada (inclusive quando a mesma
             // ficha volta), então a próxima nasce já virada para a frente, sem girar de volta mostrando a resposta nova.
@@ -355,9 +481,13 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
                                 .clickable(role = Role.Button, onClickLabel = "Mostrar resposta", onClick = vm::flip),
                         ) {
                             CompositionLocalProvider(LocalContentColor provides lcd.pt) {
-                                FaceHeader("Frente", tag, lcd.pm)
-                                CardText(current.front, 38.sp)
-                                Text("TOQUE PARA VER A RESPOSTA █", style = Type.mono(13.sp, 0.12.em), color = lcd.pm)
+                                FaceHeader(listOfNotNull("Frente", kind).joinToString(" · "), tag, lcd.pm)
+                                if (cloze != null) {
+                                    ClozeText(clozeRender(cloze.front, current.ord, reveal = false), lcd.pt, lcd.panel)
+                                } else {
+                                    CardText(current.front, 38.sp)
+                                }
+                                Text(if (ui.typing) "DIGITE A RESPOSTA ABAIXO █" else "TOQUE PARA VER A RESPOSTA █", style = Type.mono(13.sp, 0.12.em), color = lcd.pm)
                             }
                         }
                     } else {
@@ -369,10 +499,19 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
                                 .semantics { liveRegion = LiveRegionMode.Polite },
                         ) {
                             CompositionLocalProvider(LocalContentColor provides lcd.panel) {
-                                FaceHeader("Verso", tag, lcd.panel)
+                                FaceHeader(listOfNotNull("Verso", kind).joinToString(" · "), tag, lcd.panel)
                                 Column {
-                                    Text("> ${current.front}".up(), style = Type.mono(13.sp, 0.06.em), modifier = Modifier.padding(bottom = 12.dp))
-                                    CardText(current.back, 28.sp)
+                                    if (cloze == null) {
+                                        Text("> ${current.front}".up(), style = Type.mono(13.sp, 0.06.em), modifier = Modifier.padding(bottom = 12.dp))
+                                    }
+                                    if (check != null) TypedCheck(check, ui.typed.isBlank())
+                                    if (cloze != null) {
+                                        ClozeText(clozeRender(cloze.front, current.ord, reveal = true), lcd.panel, lcd.back)
+                                        if (cloze.back.isNotBlank()) Text(cloze.back, style = Type.mono(15.sp), modifier = Modifier.padding(bottom = 12.dp))
+                                    } else {
+                                        CardText(current.back, 28.sp)
+                                    }
+                                    if (current.explanation.isNotBlank()) Explanation(current.explanation)
                                 }
                                 Text("QUÃO BEM VOCÊ LEMBROU?", style = Type.mono(13.sp, 0.12.em))
                             }
@@ -407,6 +546,72 @@ private fun FaceHeader(side: String, tag: String, color: androidx.compose.ui.gra
     }
 }
 
+/**
+ * O que você digitou, comparado com a resposta: trechos iguais normais, os que sobraram riscados e os que
+ * faltaram em destaque (invertidos, escuro sobre claro).
+ */
+@Composable
+private fun TypedCheck(check: AnswerCheck, empty: Boolean) {
+    val lcd = LocalLcd.current
+    val text = buildAnnotatedString {
+        for (p in check.parts) {
+            val style = when (p.kind) {
+                DiffKind.SAME -> SpanStyle()
+                DiffKind.EXTRA -> SpanStyle(textDecoration = TextDecoration.LineThrough, color = lcd.panel.copy(alpha = 0.55f))
+                DiffKind.MISSING -> SpanStyle(background = lcd.panel, color = lcd.back)
+            }
+            withStyle(style) { append(p.text) }
+        }
+    }
+    Column(Modifier.padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            when {
+                check.correct -> "SUA RESPOSTA · ✓ CERTO"
+                empty -> "SUA RESPOSTA · (EM BRANCO)"
+                else -> "SUA RESPOSTA · ✗ DIFERENTE"
+            },
+            style = Type.mono(11.sp, 0.16.em),
+        )
+        if (!empty) Text(text, style = Type.mono(18.sp))
+    }
+}
+
+/** O "por quê" da resposta, separado por um fio, no verso da ficha. */
+@Composable
+private fun Explanation(text: String) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .border(width = 2.dp, color = LocalContentColor.current.copy(alpha = 0.35f), shape = RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text("POR QUÊ", style = Type.mono(11.sp, 0.16.em))
+        Text(text, style = Type.mono(15.sp))
+    }
+}
+
+/**
+ * Texto de lacunas com o trecho da vez destacado (invertido: [markBg] de fundo, [markFg] na letra). O tamanho da
+ * letra diminui em textos longos, que são comuns em lacunas (um parágrafo de livro, por exemplo).
+ */
+@Composable
+private fun ClozeText(parts: List<Pair<String, Boolean>>, markBg: androidx.compose.ui.graphics.Color, markFg: androidx.compose.ui.graphics.Color) {
+    val length = parts.sumOf { it.first.length }
+    val size = when {
+        length > 220 -> 20.sp
+        length > 120 -> 24.sp
+        length > 60 -> 28.sp
+        else -> 34.sp
+    }
+    val text = buildAnnotatedString {
+        for ((t, mark) in parts) {
+            if (mark) withStyle(SpanStyle(background = markBg, color = markFg)) { append(t.up()) } else append(t.up())
+        }
+    }
+    Text(text, style = Type.lcd(size).copy(lineHeight = size * 1.15), modifier = Modifier.padding(vertical = 14.dp))
+}
+
 @Composable
 private fun CardText(text: String, size: androidx.compose.ui.unit.TextUnit) {
     Text(text.up(), style = Type.lcd(size).copy(lineHeight = size * 1.02), modifier = Modifier.padding(vertical = 14.dp))
@@ -414,7 +619,14 @@ private fun CardText(text: String, size: androidx.compose.ui.unit.TextUnit) {
 
 /** Tecla de resposta: nome, prazo que ela vai gerar e de 1 a 4 quadradinhos acesos. */
 @Composable
-private fun GradeKey(g: Grade, due: String, modifier: Modifier, onClick: () -> Unit) {
+private fun GradeKey(
+    g: Grade,
+    due: String,
+    modifier: Modifier,
+    label: String = GRADE_LABEL.getValue(g),
+    dots: Boolean = true,
+    onClick: () -> Unit,
+) {
     val fg = GradeColors.fg(g)
     val shape = RoundedCornerShape(10.dp)
     Column(
@@ -424,15 +636,17 @@ private fun GradeKey(g: Grade, due: String, modifier: Modifier, onClick: () -> U
             .background(GradeColors.bg(g))
             .border(2.dp, fg, shape)
             .clickable(role = Role.Button, onClick = onClick)
-            .semantics(mergeDescendants = true) { contentDescription = "${GRADE_LABEL.getValue(g)}, volta em $due" }
+            .semantics(mergeDescendants = true) { contentDescription = if (dots) "$label, volta em $due" else label }
             .padding(horizontal = 2.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(GRADE_LABEL.getValue(g).up(), style = Type.mono(13.sp, 0.06.em), color = fg, maxLines = 1)
+        Text(label.up(), style = Type.mono(13.sp, 0.06.em), color = fg, maxLines = 1)
         Text(due.up(), style = Type.lcd(28.sp).copy(lineHeight = 28.sp), color = fg, maxLines = 1)
-        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-            for (i in 1..4) Box(Modifier.size(8.dp).background(if (i <= g) fg else fg.copy(alpha = 0.25f)))
+        if (dots) {
+            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                for (i in 1..4) Box(Modifier.size(8.dp).background(if (i <= g) fg else fg.copy(alpha = 0.25f)))
+            }
         }
         Spacer(Modifier)
     }

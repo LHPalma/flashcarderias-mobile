@@ -1,7 +1,8 @@
 // Importa e exporta o formato de texto do Anki (campos separados por tab).
 package io.github.lhpalma.flashcards.core
 
-data class ParsedCard(val front: String, val back: String, val tags: List<String>)
+/** [explanation] vem de uma terceira coluna, quando o arquivo põe as tags na quarta (`#tags column:4`). */
+data class ParsedCard(val front: String, val back: String, val tags: List<String>, val explanation: String = "")
 
 data class ParsedDeck(
     val deckName: String?, // último trecho do nome ("Livros::Psicologia::Meu Livro" → "Meu Livro")
@@ -40,7 +41,7 @@ fun parseAnki(text: String): ParsedDeck {
     var html = false
     var sep = "\t"
 
-    for (raw in text.removePrefix("﻿").replace("\r", "").split("\n")) {
+    for (raw in text.removePrefix("\uFEFF").replace("\r", "").split("\n")) {
         if (raw.isBlank()) continue
         if (raw.startsWith("#")) {
             val m = HEADER.find(raw) ?: continue
@@ -68,17 +69,27 @@ fun parseAnki(text: String): ParsedDeck {
         val front = clean(f[0])
         val back = clean(f[1])
         if (front.isEmpty() || back.isEmpty()) continue
-        cards.add(ParsedCard(front, back, splitTags(f.getOrNull(tagCol - 1) ?: "")))
+        val explanation = if (tagCol >= 4) clean(f.getOrNull(2) ?: "") else ""
+        cards.add(ParsedCard(front, back, splitTags(f.getOrNull(tagCol - 1) ?: ""), explanation))
     }
     return ParsedDeck(deckName, deckPath, cards)
 }
 
-/** [deckName] pode ser o caminho completo ("Livros::Meu Livro") para manter os grupos ao exportar. */
+/**
+ * [deckName] pode ser o caminho completo ("Livros::Meu Livro") para manter os grupos ao exportar.
+ * Se alguma ficha tem explicação, ela vai numa terceira coluna e as tags passam para a quarta
+ * (o cabeçalho `#tags column:4` avisa o Anki e o app web, que continuam lendo as tags certas).
+ */
 fun toAnki(deckName: String, cards: List<ParsedCard>): String {
     fun cell(s: String) = s.replace("\t", " ").replace(Regex("\r?\n"), "<br>")
-    val head = listOf("#separator:tab", "#html:true", "#deck:$deckName", "#tags column:3")
-    return (head + cards.map { listOf(cell(it.front), cell(it.back), it.tags.joinToString(" ")).joinToString("\t") })
-        .joinToString("\n") + "\n"
+    val withExplanation = cards.any { it.explanation.isNotBlank() }
+    val head = listOf("#separator:tab", "#html:true", "#deck:$deckName", "#tags column:${if (withExplanation) 4 else 3}")
+    val rows = cards.map {
+        val cols = if (withExplanation) listOf(cell(it.front), cell(it.back), cell(it.explanation), it.tags.joinToString(" "))
+        else listOf(cell(it.front), cell(it.back), it.tags.joinToString(" "))
+        cols.joinToString("\t")
+    }
+    return (head + rows).joinToString("\n") + "\n"
 }
 
 /** Nome de arquivo simples a partir do nome do deck. */

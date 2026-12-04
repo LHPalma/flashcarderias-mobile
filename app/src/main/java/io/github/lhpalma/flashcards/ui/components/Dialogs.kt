@@ -42,6 +42,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
@@ -113,6 +116,7 @@ fun LcdField(
     autoFocus: Boolean = false,
     showLabel: Boolean = true,
     capitalization: KeyboardCapitalization = KeyboardCapitalization.Sentences,
+    secret: Boolean = false, // esconde o texto (chave da API)
     onDone: (() -> Unit)? = null,
 ) {
     val lcd = LocalLcd.current
@@ -132,6 +136,7 @@ fun LcdField(
                 imeAction = if (singleLine) ImeAction.Done else ImeAction.Default,
             ),
             keyboardActions = KeyboardActions(onDone = { onDone?.invoke() }),
+            visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRequester(focus)
@@ -149,6 +154,44 @@ fun LcdField(
                     if (value.isEmpty() && placeholder != null) Text(placeholder, style = style, color = lcd.pm)
                     inner()
                 }
+            },
+        )
+    }
+}
+
+/** Como [LcdField], mas com a seleção do texto à vista (o editor de lacunas esconde o trecho selecionado). */
+@Composable
+fun LcdValueField(
+    label: String,
+    value: TextFieldValue,
+    onValueChange: (TextFieldValue) -> Unit,
+    modifier: Modifier = Modifier,
+    style: TextStyle = Type.mono(17.sp),
+    minLines: Int = 4,
+    autoFocus: Boolean = false,
+) {
+    val lcd = LocalLcd.current
+    val focus = remember { FocusRequester() }
+    if (autoFocus) LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        FieldLabel(label)
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            minLines = minLines,
+            textStyle = style.copy(color = lcd.pt),
+            cursorBrush = SolidColor(lcd.pt),
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+            modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = label },
+            decorationBox = { inner ->
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(lcd.panel)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) { inner() }
             },
         )
     }

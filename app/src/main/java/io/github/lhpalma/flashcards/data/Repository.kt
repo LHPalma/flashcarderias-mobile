@@ -5,19 +5,34 @@ import io.github.lhpalma.flashcards.core.BackupFacts
 import io.github.lhpalma.flashcards.core.CardState
 import io.github.lhpalma.flashcards.core.DAY_MS
 import io.github.lhpalma.flashcards.core.Grade
+import io.github.lhpalma.flashcards.core.NoteType
+import io.github.lhpalma.flashcards.core.clozeNumbers
+import io.github.lhpalma.flashcards.core.hasCloze
+import io.github.lhpalma.flashcards.core.normalizeCloze
+import io.github.lhpalma.flashcards.core.noteFaces
 import io.github.lhpalma.flashcards.core.ParsedCard
 import io.github.lhpalma.flashcards.core.SNOOZE_DAYS
+import io.github.lhpalma.flashcards.core.Memory
+import io.github.lhpalma.flashcards.core.capForExam
+import io.github.lhpalma.flashcards.core.memoryFromClassic
+import io.github.lhpalma.flashcards.core.replayFsrs
 import io.github.lhpalma.flashcards.core.descendantIds
+import io.github.lhpalma.flashcards.core.examNewBudget
+import io.github.lhpalma.flashcards.core.spreadBeforeExam
+import io.github.lhpalma.flashcards.core.effectiveGrade
+import io.github.lhpalma.flashcards.core.interleaveBy
+import io.github.lhpalma.flashcards.core.skipSiblings
 import io.github.lhpalma.flashcards.core.endOfDay
 import io.github.lhpalma.flashcards.core.isDue
 import io.github.lhpalma.flashcards.core.newSrs
-import io.github.lhpalma.flashcards.core.schedule
 import io.github.lhpalma.flashcards.core.startOfDay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.Json
 import java.util.Locale
@@ -41,6 +56,23 @@ data class DeckCounts(
 /** Aplica o limite de fichas novas do dia às contagens que vêm do banco. */
 fun DeckCountRow.withBudget(newBudget: Int): DeckCounts =
     DeckCounts(total, minOf(fresh, maxOf(0, newBudget)), learning, review, waiting, nextDue)
+
+/**
+ * Quantas revisões e quantas novas de cada deck ficam para outro dia pela regra das fichas irmãs (a mesma de
+ * [Repository.buildQueue]): devolve deckId → (revisões adiadas, novas adiadas).
+ */
+internal fun buriedByDeck(noteCards: List<NoteCardRow>, studiedToday: Set<Long>, now: Long): Map<Long, Pair<Int, Int>> {
+    val seen = HashSet<Long>()
+    noteCards.filter { (it.state == CardState.LEARNING && it.due <= now) || it.id in studiedToday }.mapTo(seen) { it.noteId }
+    val reviews = noteCards.filter { it.state == CardState.REVIEW && it.due <= endOfDay(now) }.sortedBy { it.due }
+    val fresh = noteCards.filter { it.state == CardState.NEW }.sortedBy { it.id }
+    val keptReviews = skipSiblings(reviews, { it.noteId }, seen).map { it.id }.toHashSet()
+    val keptFresh = skipSiblings(fresh, { it.noteId }, seen).map { it.id }.toHashSet()
+    val out = HashMap<Long, Pair<Int, Int>>()
+    for (c in reviews) if (c.id !in keptReviews) out[c.deckId] = (out[c.deckId] ?: (0 to 0)).let { it.first + 1 to it.second }
+    for (c in fresh) if (c.id !in keptFresh) out[c.deckId] = (out[c.deckId] ?: (0 to 0)).let { it.first to it.second + 1 }
+    return out
+}
 
 class InvalidBackupException : Exception("Arquivo de backup inválido.")
 
@@ -79,6 +111,8 @@ class Repository(private val db: AppDatabase) {
     fun observeCardsOfDeck(deckId: Long) = dao.observeCardsOfDeck(deckId)
     fun observeGrades() = dao.observeGrades()
     fun observeMastered() = dao.observeMastered()
+    fun observeAnswersSince(since: Long) = dao.observeAnswersSince(since)
+    fun observeCardInfo() = dao.observeCardInfo()
 
     /**
      * Contagens de todos os decks. [clock] emite a hora atual de tempos em tempos: as fichas em aprendizado
@@ -86,15 +120,28 @@ class Repository(private val db: AppDatabase) {
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observeCounts(clock: Flow<Long>): Flow<Map<Long, DeckCounts>> = clock.flatMapLatest { now ->
+        val siblings = combine(dao.observeNoteCards(), dao.observeStudiedSince(startOfDay(now))) { noteCards, studied -> noteCards to studied }
         combine(
             dao.observeDeckCounts(now, endOfDay(now)),
             dao.observeNewStarted(startOfDay(now)),
             observeSettings(),
-        ) { rows, started, settings ->
+            siblings,
+            dao.observeDecks(),
+        ) { rows, started, settings, (noteCards, studied), decks ->
             val startedBy = started.associate { it.deckId to it.n }
-            rows.associate { it.deckId to it.withBudget(settings.newPerDay - (startedBy[it.deckId] ?: 0)) }
+            val exams = decks.associate { it.id to it.examDate }
+            val buried = if (settings.burySiblings) buriedByDeck(noteCards, studied.toHashSet(), now) else emptyMap()
+            rows.associate { r ->
+                val (lessReview, lessNew) = buried[r.deckId] ?: (0 to 0)
+                val row = r.copy(review = r.review - lessReview, fresh = r.fresh - lessNew)
+                val perDay = examNewBudget(settings.newPerDay, r.fresh, now, exams[r.deckId])
+                r.deckId to row.withBudget(perDay - (startedBy[r.deckId] ?: 0))
+            }
         }
     }
+
+    /** Quantas fichas há para estudar hoje, somando todos os decks (para o lembrete). */
+    suspend fun todoToday(now: Long): Int = observeCounts(flowOf(now)).first().values.sumOf { it.todo }
 
     /* ---------- decks e grupos ---------- */
 
@@ -115,6 +162,24 @@ class Repository(private val db: AppDatabase) {
     }
 
     suspend fun moveDeck(deckId: Long, groupId: Long?) = dao.moveDeck(deckId, groupId)
+
+    suspend fun setTypeAnswer(deckId: Long, on: Boolean) = dao.setTypeAnswer(deckId, on)
+
+    /**
+     * Marca (ou tira, com nulo) a data da prova do deck. Ao marcar, as revisões que cairiam no dia da prova ou depois
+     * são espalhadas pelos dias que faltam, para tudo ser revisto antes.
+     */
+    suspend fun setExamDate(deckId: Long, exam: Long?, now: Long = System.currentTimeMillis()) = db.withTransaction {
+        dao.setExamDate(deckId, exam)
+        if (exam != null) {
+            val reviews = dao.cardsOfDeck(deckId).filter { it.state == CardState.REVIEW }
+            val dues = spreadBeforeExam(reviews.map { it.due }, now, exam)
+            reviews.zip(dues).filter { (c, due) -> c.due != due }.forEach { (c, due) -> dao.updateCard(c.copy(due = due)) }
+        }
+    }
+
+    /** Decks em que se digita a resposta no estudo. */
+    suspend fun typeAnswerDecks(): Set<Long> = dao.decks().filter { it.typeAnswer }.map { it.id }.toSet()
 
     /** Move um grupo para dentro de outro (ou para a raiz). Recusa mover para dentro de si mesmo ou de um descendente. */
     suspend fun moveGroup(id: Long, parentId: Long?) {
@@ -147,19 +212,105 @@ class Repository(private val db: AppDatabase) {
 
     suspend fun deleteDeck(id: Long) = db.withTransaction {
         dao.deleteCardsOfDeck(id)
+        dao.deleteNotesOfDeck(id)
         dao.deleteReviewsOfDeck(id)
         dao.deleteDeck(id)
     }
 
     /* ---------- fichas ---------- */
 
-    /** Acrescenta fichas ao deck, pulando as que têm a mesma frente de uma que já existe. Devolve quantas entraram. */
+    /**
+     * Acrescenta fichas ao deck, pulando as que têm a mesma frente de uma que já existe. Uma linha com lacunas
+     * (`{{c1::...}}`, como o Anki exporta) vira uma nota de lacunas. Devolve quantas fichas entraram.
+     */
     suspend fun addCards(deckId: Long, parsed: List<ParsedCard>): Int = db.withTransaction {
-        val existing = dao.frontsOfDeck(deckId).toHashSet()
+        val existing = (dao.frontsOfDeck(deckId) + dao.noteFrontsOfDeck(deckId)).toHashSet()
         val now = System.currentTimeMillis()
-        val rows = parsed.filter { existing.add(it.front) }.map { Card.create(deckId, it.front, it.back, it.tags, newSrs(now), now) }
-        dao.insertCards(rows)
-        rows.size
+        val plain = mutableListOf<Card>()
+        var fromNotes = 0
+        for (p in parsed) {
+            if (hasCloze(p.front)) {
+                val text = normalizeCloze(p.front)
+                if (!existing.add(text)) continue
+                saveNote(deckId, null, NoteType.CLOZE, text, p.back, p.explanation, p.tags, reverse = false)
+                fromNotes += clozeNumbers(text).size
+            } else if (existing.add(p.front)) {
+                plain += Card.create(deckId, p.front, p.back, p.tags, newSrs(now), now, p.explanation)
+            }
+        }
+        dao.insertCards(plain)
+        plain.size + fromNotes
+    }
+
+    /* ---------- notas ---------- */
+
+    fun observeNotesOfDeck(deckId: Long) = dao.observeNotesOfDeck(deckId)
+
+    suspend fun allNotes(): List<Note> = dao.allNotes()
+
+    /**
+     * Cria ou edita uma nota e acerta as fichas dela: atualiza as que continuam (sem perder o agendamento), cria as
+     * novas (lacuna nova, invertida ligada) e apaga as que deixaram de existir (lacuna removida, invertida desligada).
+     * [fromCard] é uma ficha avulsa que passa a ter nota (por exemplo, ao ligar a invertida): ela vira a face 0.
+     * Devolve o id da nota.
+     */
+    suspend fun saveNote(
+        deckId: Long,
+        note: Note?,
+        type: NoteType,
+        front: String,
+        back: String,
+        explanation: String,
+        tags: List<String>,
+        reverse: Boolean,
+        fromCard: Card? = null,
+    ): Long = db.withTransaction {
+        val now = System.currentTimeMillis()
+        val text = if (type == NoteType.CLOZE) normalizeCloze(front) else front
+        val base = note ?: Note(deckId = deckId, type = type, front = "", createdAt = fromCard?.createdAt ?: now)
+        val saved = base.copy(
+            type = type, front = text, back = back, explanation = explanation, tags = tags,
+            reverse = reverse && type == NoteType.BASIC,
+        )
+        val id = if (note == null) dao.insertNote(saved) else saved.id.also { dao.updateNote(saved) }
+        if (fromCard != null) dao.updateCard(fromCard.copy(noteId = id, ord = 0))
+
+        val existing = dao.cardsOfNote(id).associateBy { it.ord }
+        val faces = noteFaces(type, text, back, saved.reverse)
+        for (f in faces) {
+            val c = existing[f.ord]
+            if (c != null) {
+                dao.updateCard(c.copy(front = f.front, back = f.back, explanation = explanation, tags = tags))
+            } else {
+                dao.insertCard(Card.create(deckId, f.front, f.back, tags, newSrs(now), now, explanation).copy(noteId = id, ord = f.ord))
+            }
+        }
+        val keep = faces.map { it.ord }.toSet()
+        existing.values.filter { it.ord !in keep }.forEach { dao.deleteCard(it.id) }
+        id
+    }
+
+    /** Apaga a nota e todas as fichas dela (o histórico de revisões fica, como ao apagar uma ficha). */
+    suspend fun deleteNote(id: Long) = db.withTransaction {
+        dao.deleteCardsOfNote(id)
+        dao.deleteNote(id)
+    }
+
+    /**
+     * Linhas para exportar no formato do Anki: cada nota sai uma vez só, com o texto original (as lacunas ficam no
+     * formato `{{c1::...}}`, que o Anki entende); as fichas avulsas saem como estão.
+     */
+    suspend fun ankiRows(deckId: Long): List<ParsedCard> {
+        val notes = dao.allNotes().filter { it.deckId == deckId }.associateBy { it.id }
+        val done = HashSet<Long>()
+        return dao.cardsOfDeck(deckId).sortedBy { it.id }.mapNotNull { c ->
+            val n = c.noteId?.let { notes[it] }
+            when {
+                n == null -> ParsedCard(c.front, c.back, c.tags, c.explanation)
+                done.add(n.id) -> ParsedCard(n.front, n.back, n.tags, n.explanation)
+                else -> null
+            }
+        }
     }
 
     data class ImportResult(val deckId: Long, val groupId: Long?, val added: Int)
@@ -178,13 +329,13 @@ class Repository(private val db: AppDatabase) {
     }
 
     /** Cria ([card] nulo) ou edita uma ficha. */
-    suspend fun saveCard(deckId: Long, card: Card?, front: String, back: String, tags: List<String>) {
+    suspend fun saveCard(deckId: Long, card: Card?, front: String, back: String, tags: List<String>, explanation: String = "") {
         if (card != null) {
             val current = dao.card(card.id) ?: return
-            dao.updateCard(current.copy(front = front, back = back, tags = tags))
+            dao.updateCard(current.copy(front = front, back = back, tags = tags, explanation = explanation))
         } else {
             val now = System.currentTimeMillis()
-            dao.insertCard(Card.create(deckId, front, back, tags, newSrs(now), now))
+            dao.insertCard(Card.create(deckId, front, back, tags, newSrs(now), now, explanation))
         }
     }
 
@@ -205,31 +356,86 @@ class Repository(private val db: AppDatabase) {
      * Fichas na ordem de estudo: aprendizado vencido, revisões do dia, depois cartões novos.
      * [deckIds] limita a esses decks (um deck, um grupo inteiro); nulo = todos.
      * O limite de fichas novas por dia vale para cada deck, igual ao que a tela inicial mostra.
+     * Com mais de um deck, revisões e novas vêm intercaladas entre os decks (um de cada, em rodízio).
+     * Com [tag], só as fichas que têm essa tag. Com o ajuste "uma por dia" (padrão), as fichas irmãs (da mesma nota)
+     * não vêm juntas: entra uma por nota, e nenhuma de nota que já teve ficha estudada hoje.
      */
-    suspend fun buildQueue(deckIds: List<Long>?, now: Long): List<Card> {
-        val all = deckIds?.flatMap { dao.cardsOfDeck(it) } ?: dao.allCards()
+    suspend fun buildQueue(deckIds: List<Long>?, now: Long, tag: String? = null): List<Card> {
+        val all = scopeCards(deckIds, tag)
         val settings = settings()
         val learning = all.filter { it.state == CardState.LEARNING && isDue(it, now) }.sortedBy { it.due }
-        val reviews = all.filter { it.state == CardState.REVIEW && isDue(it, now) }.sortedBy { it.due }
+        val seen = HashSet<Long>()
+        if (settings.burySiblings) {
+            learning.mapNotNullTo(seen) { it.noteId }
+            val studied = dao.studiedSince(startOfDay(now)).toHashSet()
+            all.filter { it.id in studied }.mapNotNullTo(seen) { it.noteId }
+        }
+        fun bury(list: List<Card>) = if (settings.burySiblings) skipSiblings(list, { it.noteId }, seen) else list
+        val reviews = bury(all.filter { it.state == CardState.REVIEW && isDue(it, now) }.sortedBy { it.due })
         val startedToday = dao.newStarted(startOfDay(now)).associate { it.deckId to it.n }
-        val fresh = all.filter { it.state == CardState.NEW }
-            .sortedBy { it.id }
+        val exams = dao.decks().associate { it.id to it.examDate }
+        val newLeft = all.filter { it.state == CardState.NEW }.groupingBy { it.deckId }.eachCount()
+        fun perDay(deckId: Long) = examNewBudget(settings.newPerDay, newLeft[deckId] ?: 0, now, exams[deckId])
+        val fresh = bury(all.filter { it.state == CardState.NEW }.sortedBy { it.id })
             .groupBy { it.deckId }
-            .toSortedMap()
-            .flatMap { (deckId, list) -> list.take(maxOf(0, settings.newPerDay - (startedToday[deckId] ?: 0))) }
-        return learning + reviews + fresh
+            .mapValues { (deckId, list) -> list.take(maxOf(0, perDay(deckId) - (startedToday[deckId] ?: 0))) }
+            .values.flatten()
+        return learning + interleaveBy(reviews) { it.deckId } + interleaveBy(fresh) { it.deckId }
     }
 
+    /** Fichas dos decks escolhidos (nulo = todos), opcionalmente só as que têm [tag]. */
+    private suspend fun scopeCards(deckIds: List<Long>?, tag: String?): List<Card> {
+        val all = deckIds?.flatMap { dao.cardsOfDeck(it) } ?: dao.allCards()
+        return if (tag == null) all else all.filter { tag in it.tags }
+    }
+
+    /** Fichas que você errou hoje (para o treino "só as que errei"), na ordem em que foram criadas. */
+    suspend fun missedToday(deckIds: List<Long>?, now: Long, tag: String? = null): List<Card> {
+        val missed = dao.missedSince(startOfDay(now)).toHashSet()
+        return scopeCards(deckIds, tag).filter { it.id in missed }.sortedBy { it.id }
+    }
+
+    /** Todas as fichas do escopo (para a revisão rápida), na ordem em que foram criadas. */
+    suspend fun cramCards(deckIds: List<Long>?, tag: String? = null): List<Card> =
+        scopeCards(deckIds, tag).sortedBy { it.id }
+
     /** Registra a resposta, atualiza o agendamento e devolve o cartão atualizado. */
-    suspend fun gradeCard(cardId: Long, grade: Grade, now: Long): Card {
-        val mode = settings().learningMode
+    suspend fun gradeCard(cardId: Long, grade: Grade, now: Long, durationMs: Int = 0, guessed: Boolean = false): Card {
+        val scheduler = settings().scheduler
         return db.withTransaction {
             val card = dao.card(cardId) ?: throw IllegalStateException("Cartão não encontrado")
-            val next = card.withSrs(schedule(card.srs, grade, now, mode))
+            val scheduled = scheduler.next(card.srs, effectiveGrade(grade, guessed), now).copy(lastReview = now)
+            // Modo prova: a próxima revisão não pode passar da prova.
+            val exam = dao.deck(card.deckId)?.examDate
+            val capped = if (scheduled.state == CardState.REVIEW) scheduled.copy(due = capForExam(scheduled.due, now, exam)) else scheduled
+            val next = card.withSrs(capped)
             dao.updateCard(next)
-            dao.insertReview(ReviewLog(cardId = cardId, deckId = card.deckId, ts = now, grade = grade, wasNew = card.state == CardState.NEW))
+            dao.insertReview(
+                ReviewLog(cardId = cardId, deckId = card.deckId, ts = now, grade = grade, wasNew = card.state == CardState.NEW, durationMs = durationMs, guessed = guessed),
+            )
             next
         }
+    }
+
+    /**
+     * Prepara as fichas para o FSRS: as que já foram estudadas e ainda não têm memória do FSRS ganham uma, repassando
+     * o histórico delas pelo algoritmo (ou, sem histórico, a partir do intervalo atual). O agendamento atual (prazo)
+     * não muda: só a memória, que passa a valer na próxima resposta. Devolve quantas fichas foram calibradas.
+     */
+    suspend fun calibrateFsrs(): Int = db.withTransaction {
+        val s = settings()
+        val history = dao.allReviews().groupBy { it.cardId }
+        var n = 0
+        for (c in dao.allCards()) {
+            if (c.state == CardState.NEW || c.stability > 0) continue
+            val answers = history[c.id].orEmpty().map { it.ts to effectiveGrade(it.grade, it.guessed) }
+            val replayed = replayFsrs(answers, s.learningMode, s.retention)
+            val mem = replayed?.let { Memory(it.stability, it.difficulty) } ?: memoryFromClassic(c.srs)
+            val last = replayed?.lastReview ?: (c.due - c.interval * DAY_MS)
+            dao.updateCard(c.copy(stability = mem.stability, difficulty = mem.difficulty, lastReview = if (c.lastReview > 0) c.lastReview else last))
+            n++
+        }
+        n
     }
 
     /* ---------- lembrete de backup ---------- */
@@ -270,6 +476,7 @@ class Repository(private val db: AppDatabase) {
             cards = dao.allCards(),
             reviews = dao.allReviews(),
             settings = settings(),
+            notes = dao.allNotes(),
         )
     }
 
@@ -291,7 +498,9 @@ class Repository(private val db: AppDatabase) {
         dao.clearDecks()
         dao.clearCards()
         dao.clearReviews()
+        dao.clearNotes()
         dao.insertGroups(b.groups ?: emptyList())
+        dao.insertNotes(b.notes)
         dao.insertDecks(b.decks)
         dao.insertCards(b.cards)
         dao.insertReviews(b.reviews)

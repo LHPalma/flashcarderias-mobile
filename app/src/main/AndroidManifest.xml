@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Lembrete diário. Só é pedida quando a pessoa liga o lembrete nos Ajustes. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Gerar fichas com IA (API da Anthropic). Só é usada quando a pessoa pede. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <application
         android:name=".FlashcardsApp"
         android:allowBackup="true"

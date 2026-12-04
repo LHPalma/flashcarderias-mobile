@@ -12,7 +12,7 @@ No app web: Ajustes → **Exportar**. Mande o `.json` para o celular e, no app A
 
 ## Comandos
 
-Precisa do JDK 21+ (para os testes; o app compila com 17+) e do Android SDK (o Android Studio já traz os dois). Sem o Android Studio, aponte o SDK com `ANDROID_HOME` ou com um `local.properties` (`sdk.dir=...`).
+Precisa do JDK 21 ou mais novo (o CI usa o 25, a versão LTS atual) e do Android SDK (o Android Studio já traz os dois). Sem o Android Studio, aponte o SDK com `ANDROID_HOME` ou com um `local.properties` (`sdk.dir=...`).
 
 ```bash
 ./gradlew testDebugUnitTest   # testes: lógica, banco (Robolectric) e capturas de tela
@@ -24,17 +24,34 @@ O teste `ScreenshotTest` percorre o app com dados de exemplo e salva uma imagem 
 
 ## Como funciona
 
-- **Repetição espaçada** (`core/Srs.kt`): inspirada no SM-2/Anki. Quatro respostas (Errei, Difícil, Bom, Fácil); cada botão mostra o prazo da próxima revisão, e os prazos sempre crescem nessa ordem. Uma ficha errada (1 min) ou difícil (6 min) só volta quando o prazo passa: se só sobrarem essas, a sessão mostra uma contagem regressiva, com "Estudar agora" e "Terminar por hoje" (`core/Session.kt`). Em Ajustes há dois modos para a ficha nova: **rápido** (um Bom já manda para 1 dia) e **rigoroso** (dois passos, 1 min e 10 min, como no Anki).
+- **Repetição espaçada** (`core/Srs.kt`): por padrão, inspirada no SM-2/Anki (o FSRS é opcional, veja abaixo). Quatro respostas (Errei, Difícil, Bom, Fácil); cada botão mostra o prazo da próxima revisão, e os prazos sempre crescem nessa ordem. Uma ficha errada (1 min) ou difícil (6 min) só volta quando o prazo passa: se só sobrarem essas, a sessão mostra uma contagem regressiva, com "Estudar agora" e "Terminar por hoje" (`core/Session.kt`). Em Ajustes há dois modos para a ficha nova: **rápido** (um Bom já manda para 1 dia) e **rigoroso** (dois passos, 1 min e 10 min, como no Anki).
 - **Grupos de decks** (`core/Groups.kt`): grupos aninhados na tela inicial. Dá para estudar um grupo inteiro, fechar grupos, mover decks e grupos, e apagar um grupo sem perder nada (o conteúdo sobe para o grupo de cima).
 - **Anki** (`core/Anki.kt`): importa e exporta `.txt` com campos separados por tab. Um `#deck:Livros::Psicologia::Meu Livro` cria os grupos e põe o deck dentro.
 - **Progresso** (`core/Stats.kt`): mapa de calor de 22 semanas, sequência de dias e métricas.
 - **Dados** (`data/`): banco Room no armazenamento interno do app, que o Android não apaga para liberar espaço. O backup automático do Android (conta Google) também leva o banco. Há ainda backup e restauração em JSON nos Ajustes, e um lembrete discreto quando faz tempo que você não faz backup (`core/BackupReminder.kt`).
+- **Aprofundar o estudo:**
+  - **Explicação / por quê:** campo opcional da ficha, mostrado no verso depois da resposta.
+  - **Digitar a resposta:** opção por deck. O verso compara o que você digitou com a resposta, sem contar maiúsculas, acentos e espaços extras (`core/Answer.kt`).
+  - **Estudo personalizado** (no deck): só uma tag, só as que você errou hoje ou uma revisão rápida de tudo. As duas últimas são treino e não mudam o agendamento.
+  - **Fichas problemáticas:** o deck avisa quais foram erradas 6 vezes ou mais e lista só elas, para reescrever.
+  - **Decks intercalados:** no "Estudar tudo" e no estudo de grupo, as fichas vêm em rodízio entre os decks (`core/Queue.kt`).
+  - **Lacunas (cloze):** um texto com trechos escondidos (`{{assim}}` ou `{{c1::resposta::dica}}`, como no Anki); cada lacuna vira uma ficha (`core/Notes.kt`).
+  - **Ficha invertida:** opção do editor que cria também a ficha verso → frente.
+  - **Fichas irmãs:** a invertida e as outras lacunas de um texto ficam para outro dia, para uma não entregar a resposta da outra (ajuste "Fichas da mesma nota").
+  - **Retenção real, previsão e tempo** (no Progresso): retenção por deck e por tag nos últimos 30 dias, revisões previstas para os próximos 30 dias e tempo de resposta (média, sessão de hoje, fichas mais lentas) (`core/Insights.kt`).
+  - **"Acertei, mas chutei":** um acerto de chute agenda como Difícil e não conta como lembrar na retenção.
+  - **Modo prova:** com a data da prova num deck, os intervalos apertam para tudo ser revisto antes dela e as novas são distribuídas pelos dias que faltam (`core/Exam.kt`).
+  - **FSRS (opcional):** o algoritmo do Anki moderno, com meta de retenção ajustável; ao ligar, as fichas são calibradas pelo histórico (`core/Fsrs.kt`).
+  - **Gerar fichas com IA (opcional):** no deck, "Gerar com IA" cria sugestões a partir de um texto colado ou de um PDF, usando o Claude (API da Anthropic) com a sua chave, informada nos Ajustes. Você revisa cada sugestão antes de salvar. A chave fica só no aparelho (fora dos backups), e o material só é enviado quando você toca em Gerar (`ai/CardGenerator.kt`).
+  - **Lembrete diário:** notificação no horário escolhido, quando há fichas para revisar (`reminder/`).
 - **Extras nativos:** vibração leve ao responder e atalhos de teclado físico no estudo (espaço ou Enter vira a ficha, 1 a 4 respondem).
 
 ## Organização
 
 - `core/`: lógica pura, sem Android, com testes em `src/test/.../core`.
-- `data/`: entidades e consultas do Room (`Entities.kt`, `Dao.kt`) e o `Repository.kt`. As entidades também são o formato do backup em JSON, com os mesmos nomes de campo do app web.
+- `data/`: entidades e consultas do Room (`Entities.kt`, `Dao.kt`) e o `Repository.kt`. As entidades também são o formato do backup em JSON, com os mesmos nomes de campo do app web. Uma **nota** (lacunas, invertida) gera várias fichas; as fichas guardam frente e verso já prontos, então o app web consegue estudá-las como fichas comuns.
+- `reminder/`: lembrete diário (WorkManager e notificação).
+- `ai/`: geração de fichas com o SDK Java oficial da Anthropic (modelo Claude Opus 5.5, saída estruturada em JSON, fallback no servidor se o modelo recusar). Os testes usam um servidor falso no lugar da API.
 - `ui/`: tema LCD (`theme/`), peças repetidas (`components/`: teclas, painéis, números de LCD, janelas) e as telas (`screens/`), cada uma com seu ViewModel.
 
 As fontes (VT323, Share Tech Mono e Doto) estão em `app/src/main/res/font/`, sob a licença SIL Open Font License (`fonts-OFL.txt`).

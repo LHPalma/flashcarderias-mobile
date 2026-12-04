@@ -32,6 +32,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -40,7 +42,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import io.github.lhpalma.flashcards.FlashcardsApp
 import io.github.lhpalma.flashcards.clock
+import io.github.lhpalma.flashcards.core.CardState
+import io.github.lhpalma.flashcards.core.DAY_MS
+import io.github.lhpalma.flashcards.core.forecast
+import io.github.lhpalma.flashcards.core.formatSeconds
+import io.github.lhpalma.flashcards.core.timeStats
 import io.github.lhpalma.flashcards.core.DayStat
+import io.github.lhpalma.flashcards.core.MIN_RETENTION_SAMPLE
+import io.github.lhpalma.flashcards.core.Retention
+import io.github.lhpalma.flashcards.core.retentionBy
+import io.github.lhpalma.flashcards.core.startOfDay
 import io.github.lhpalma.flashcards.core.HeatCell
 import io.github.lhpalma.flashcards.core.MONTHS
 import io.github.lhpalma.flashcards.core.WEEKDAYS
@@ -59,7 +70,9 @@ import io.github.lhpalma.flashcards.ui.components.Seg
 import io.github.lhpalma.flashcards.ui.components.SegBar
 import io.github.lhpalma.flashcards.ui.theme.LocalLcd
 import io.github.lhpalma.flashcards.ui.theme.Type
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -80,8 +93,50 @@ data class ProgressUi(
     val goal: Int = 20,
 )
 
+/** Estatísticas para aprofundar: retenção por deck e por tag. */
+data class Insights(
+    val loaded: Boolean = false,
+    val byDeck: List<Pair<String, Retention>> = emptyList(), // todos os decks com revisões, do mais fraco ao mais forte
+    val byTag: List<Pair<String, Retention>> = emptyList(), // tags com amostra suficiente, da mais fraca à mais forte
+    val forecast: List<Int> = emptyList(), // revisões previstas por dia, de hoje a 29 dias à frente
+    val avgMs: Int? = null, // tempo médio por resposta (nulo = ainda sem respostas medidas)
+    val slowest: List<Pair<String, Int>> = emptyList(), // frente da ficha → tempo médio
+    val todo: Int = 0, // fichas para hoje
+)
+
 class ProgressViewModel(app: FlashcardsApp) : ViewModel() {
     private val repo = app.repo
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val insights = combine(
+        // Últimos 30 dias, contando hoje: a janela anda quando o dia vira.
+        clock(60_000).map { startOfDay(it) - 29 * DAY_MS }.distinctUntilChanged().flatMapLatest { repo.observeAnswersSince(it) },
+        repo.observeDecks(),
+        repo.observeCardInfo(),
+        repo.observeCounts(clock(60_000)),
+    ) { answers, decks, cards, counts ->
+        val fronts = cards.associate { it.id to it.front }
+        val time = timeStats(answers)
+        val names = decks.associate { it.id.toString() to it.name }
+        val tags = cards.associate { it.id to it.tags }
+        Insights(
+            loaded = true,
+            byDeck = retentionBy(answers) { listOf(it.deckId.toString()) }
+                .mapNotNull { (id, r) -> names[id]?.let { it to r } }
+                .sortedBy { it.second.pct },
+            byTag = retentionBy(answers) { tags[it.cardId].orEmpty() }
+                .filter { it.value.total >= MIN_RETENTION_SAMPLE }
+                .toList()
+                .sortedBy { it.second.pct },
+            forecast = forecast(
+                cards.filter { it.state == CardState.REVIEW || it.state == CardState.LEARNING }.map { it.due },
+                System.currentTimeMillis(),
+            ).toList(),
+            avgMs = time?.avgMs,
+            slowest = time?.slowest.orEmpty().mapNotNull { (id, ms) -> fronts[id]?.let { it to ms } },
+            todo = counts.values.sumOf { it.todo },
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), Insights())
     // A conta muda quando há revisão nova ou quando o dia vira.
     private val today = clock(60_000).map { dayKey(it) }.distinctUntilChanged()
 
@@ -110,6 +165,7 @@ class ProgressViewModel(app: FlashcardsApp) : ViewModel() {
 fun ProgressScreen(onBack: () -> Unit) {
     val vm = appViewModel { ProgressViewModel(it) }
     val ui by vm.ui.collectAsStateWithLifecycle()
+    val insights by vm.insights.collectAsStateWithLifecycle()
     val lcd = LocalLcd.current
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -177,6 +233,12 @@ fun ProgressScreen(onBack: () -> Unit) {
             StatBox("Melhor dia", ui.bestDay, 3, "fichas em um dia", Modifier.weight(1f))
             StatBox("Dominadas", ui.mastered, 3, "intervalo de 21 d ou mais", Modifier.weight(1f))
         }
+
+        if (insights.loaded) {
+            ForecastPanel(insights.forecast)
+            RetentionPanel(insights)
+            TimePanel(insights)
+        }
     }
 }
 
@@ -242,6 +304,131 @@ private fun Heatmap(cols: List<List<HeatCell>>, todayKey: String, selected: Stri
                 }
             }
         }
+    }
+}
+
+/** Barras de revisões previstas por dia, nos próximos 30 dias. Tocar numa barra mostra o dia. */
+@Composable
+private fun ForecastPanel(days: List<Int>) {
+    if (days.isEmpty()) return
+    val lcd = LocalLcd.current
+    var picked by rememberSaveable { mutableStateOf(0) }
+    val today = java.time.LocalDate.now()
+    fun label(i: Int): String {
+        val d = today.plusDays(i.toLong())
+        return if (i == 0) "HOJE" else "${WEEKDAYS[d.weekdayIndex()]} ${d.dayOfMonth} ${MONTHS[d.monthValue - 1]}"
+    }
+    val max = maxOf(1, days.max())
+    val peak = days.indices.maxBy { days[it] }
+    Panel(gap = 12.dp) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Label("Próximos 30 dias", onPanel = true, heading = true, modifier = Modifier.weight(1f))
+            Text(if (days.sum() == 1) "1 REVISÃO" else "${days.sum()} REVISÕES", style = Type.mono(12.sp, 0.08.em))
+        }
+        Row(Modifier.fillMaxWidth().height(72.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            days.forEachIndexed { i, n ->
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clickable { picked = i }
+                        .semantics { contentDescription = "${label(i)}: $n revisões"; selected = i == picked },
+                    contentAlignment = Alignment.BottomCenter,
+                ) {
+                    val h = if (n == 0) 0.04f else (n.toFloat() / max).coerceAtLeast(0.08f)
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .fillMaxHeight(h)
+                            .background(if (i == picked) lcd.pt else lcd.pt.copy(alpha = if (n == 0) 0.15f else 0.55f)),
+                    )
+                }
+            }
+        }
+        Row(Modifier.clearAndSetSemantics { }) {
+            Text("HOJE", style = Type.mono(10.sp, 0.04.em), color = lcd.pm, modifier = Modifier.weight(1f))
+            Text("+15 D", style = Type.mono(10.sp, 0.04.em), color = lcd.pm, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+            Text("+29 D", style = Type.mono(10.sp, 0.04.em), color = lcd.pm, modifier = Modifier.weight(1f), textAlign = TextAlign.End)
+        }
+        HorizontalDivider(thickness = 2.dp, color = lcd.pt.copy(alpha = 0.25f))
+        Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
+            Text(label(picked), style = Type.mono(14.sp, 0.06.em), modifier = Modifier.weight(1f))
+            Text(if (days[picked] == 1) "1 REVISÃO" else "${days[picked]} REVISÕES", style = Type.mono(14.sp, 0.06.em))
+        }
+        if (days[peak] > 0) Label("Pico: ${days[peak]} em ${label(peak).lowercase()}", onPanel = true)
+    }
+}
+
+/**
+ * Retenção real dos últimos 30 dias: de cada deck e das tags com amostra suficiente, da mais fraca para a mais
+ * forte, para mostrar onde vale reforçar.
+ */
+@Composable
+private fun RetentionPanel(insights: Insights) {
+    Panel(gap = 12.dp) {
+        Label("Retenção · últimos 30 dias", onPanel = true, heading = true)
+        if (insights.byDeck.isEmpty()) {
+            Text("Ainda não há revisões de fichas já aprendidas neste período.", style = Type.mono(14.sp), color = LocalLcd.current.pm)
+        } else {
+            Text("Quantas fichas já aprendidas você lembrou na primeira tentativa do dia.", style = Type.mono(13.sp), color = LocalLcd.current.pm)
+            Label("Por deck", onPanel = true)
+            for ((name, r) in insights.byDeck) RetentionRow(name, r)
+            if (insights.byTag.isNotEmpty()) {
+                Label("Por tag · as mais fracas primeiro", onPanel = true)
+                for ((tag, r) in insights.byTag.take(8)) RetentionRow("#$tag", r)
+            }
+        }
+    }
+}
+
+/** Tempo de resposta dos últimos 30 dias: média, duração estimada da sessão de hoje e as fichas mais lentas. */
+@Composable
+private fun TimePanel(insights: Insights) {
+    val lcd = LocalLcd.current
+    Panel(gap = 12.dp) {
+        Label("Tempo de resposta · últimos 30 dias", onPanel = true, heading = true)
+        val avg = insights.avgMs
+        if (avg == null) {
+            Text("O tempo de cada resposta passa a ser medido a partir desta versão. Estude um pouco e volte aqui.", style = Type.mono(14.sp), color = lcd.pm)
+            return@Panel
+        }
+        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column {
+                Seg(formatSeconds(avg).removeSuffix(" s"), digits = 0, size = 46.sp, onPanel = true)
+                Label("segundos por ficha", onPanel = true)
+            }
+            if (insights.todo > 0) {
+                val minutes = maxOf(1, Math.round(insights.todo * avg / 60_000f))
+                Column(Modifier.weight(1f)) {
+                    Text("~$minutes MIN", style = Type.lcd(32.sp).copy(lineHeight = 32.sp))
+                    Label("para as ${insights.todo} fichas de hoje", onPanel = true)
+                }
+            }
+        }
+        if (insights.slowest.isNotEmpty()) {
+            Label("As mais lentas · lembra, mas com esforço", onPanel = true)
+            for ((front, ms) in insights.slowest) {
+                Row(Modifier.semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.Bottom) {
+                    Text(front.uppercase(), style = Type.mono(14.sp, 0.04.em), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(formatSeconds(ms).uppercase(), style = Type.mono(13.sp, 0.06.em), color = lcd.pm)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RetentionRow(name: String, r: Retention) {
+    val lcd = LocalLcd.current
+    Column(
+        Modifier.semantics(mergeDescendants = true) { contentDescription = "$name: ${r.pct}% em ${r.total} revisões" },
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(name.uppercase(), style = Type.mono(14.sp, 0.06.em), modifier = Modifier.weight(1f))
+            Text("${r.pct}% · ${r.total}", style = Type.mono(13.sp, 0.06.em), color = lcd.pm)
+        }
+        SegBar(Math.round(r.pct / 10f), lcd.pt, lcd.pt.copy(alpha = 0.2f), height = 8.dp)
     }
 }
 

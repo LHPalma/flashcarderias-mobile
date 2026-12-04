@@ -44,6 +44,18 @@ class AnkiTest {
         assertEquals(ParsedCard("a b", "linha1\nlinha2", listOf("t1")), back.cards[0])
     }
 
+    @Test fun `explicacao vai numa terceira coluna e as tags passam para a quarta`() {
+        val cards = listOf(ParsedCard("f", "v", listOf("t"), "porque sim"), ParsedCard("g", "w", emptyList()))
+        val text = toAnki("D", cards)
+        assertTrue(text.contains("#tags column:4"))
+        assertEquals(cards, parseAnki(text).cards)
+    }
+
+    @Test fun `sem explicacao o arquivo continua com 3 colunas`() {
+        assertTrue(toAnki("D", listOf(ParsedCard("f", "v", listOf("t")))).contains("#tags column:3"))
+        assertEquals("", parseAnki("#tags column:3\nf\tv\tt\n").cards[0].explanation)
+    }
+
     @Test fun `htmlToText remove tags e decodifica entidades`() {
         assertEquals("a & b c", htmlToText("<b>a</b> &amp; b&nbsp;c"))
     }

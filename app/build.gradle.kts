@@ -1,6 +1,5 @@
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
@@ -38,13 +37,13 @@ android {
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        // O Robolectric carrega uma biblioteca nativa (gráficos e SQLite): o Java 25 pede essa permissão explícita.
+        unitTests.all { it.jvmArgs("--enable-native-access=ALL-UNNAMED") }
     }
-}
 
-kotlin {
-    compilerOptions {
-        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
-    }
+    // Os esquemas exportados do Room viram assets do build de debug (o Robolectric lê os assets do app, não os do
+    // teste), para testar as migrações do banco. O APK de release não leva esses arquivos.
+    sourceSets.getByName("debug").assets.directories.add("$projectDir/schemas")
 }
 
 ksp {
@@ -71,12 +70,21 @@ dependencies {
     ksp(libs.room.compiler)
 
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.work.runtime)
+    implementation(libs.anthropic.java)
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.room.testing)
+    testImplementation(libs.work.testing)
+    testImplementation(libs.okhttp.mockwebserver)
     testImplementation(platform(libs.compose.bom))
     testImplementation(libs.compose.ui.test.junit4)
     debugImplementation(libs.compose.ui.test.manifest)
 }
+
+// O KSP gera o esquema do banco (app/schemas) que os testes de migração leem dos assets de debug:
+// os assets só podem ser juntados depois que o esquema existe.
+tasks.matching { it.name == "mergeDebugAssets" }.configureEach { dependsOn("kspDebugKotlin") }

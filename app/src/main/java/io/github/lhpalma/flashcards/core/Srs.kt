@@ -45,6 +45,9 @@ data class Srs(
     val lapses: Int,
     override val due: Long, // timestamp em ms
     val step: Int = 0, // passo atual do aprendizado no modo rigoroso
+    val stability: Double = 0.0, // FSRS: estabilidade em dias (0 = sem memória do FSRS ainda)
+    val difficulty: Double = 0.0, // FSRS: dificuldade de 1 a 10
+    val lastReview: Long = 0, // quando foi a última resposta (0 = nunca)
 ) : Scheduled
 
 const val MIN = 60_000L
@@ -141,8 +144,14 @@ fun formatDue(due: Long, now: Long): String {
     return "$text ${if (y == 1.0) "ano" else "anos"}"
 }
 
-fun previewLabels(c: Srs, now: Long, mode: LearningMode = LearningMode.FAST): Map<Grade, String> =
-    GRADES.associateWith { formatDue(schedule(c, it, now, mode).due, now) }
+/**
+ * "Acertei, mas chutei": um Bom ou Fácil de chute agenda como Difícil, para a ficha voltar mais cedo.
+ * Errei e Difícil não mudam.
+ */
+fun effectiveGrade(grade: Grade, guessed: Boolean): Grade = if (guessed && grade >= 3) 2 else grade
+
+fun previewLabels(c: Srs, now: Long, mode: LearningMode = LearningMode.FAST, guessed: Boolean = false): Map<Grade, String> =
+    GRADES.associateWith { formatDue(schedule(c, effectiveGrade(it, guessed), now, mode).due, now) }
 
 /** O cartão deve aparecer agora? Aprendizado conta por horário; revisão, por dia. */
 fun isDue(c: Scheduled, now: Long): Boolean = when (c.state) {

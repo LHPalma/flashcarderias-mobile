@@ -1,10 +1,14 @@
 package io.github.lhpalma.flashcards.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import io.github.lhpalma.flashcards.core.Algorithm
 import io.github.lhpalma.flashcards.core.CardState
+import io.github.lhpalma.flashcards.core.SchedulerConfig
 import io.github.lhpalma.flashcards.core.LearningMode
+import io.github.lhpalma.flashcards.core.NoteType
 import io.github.lhpalma.flashcards.core.Scheduled
 import io.github.lhpalma.flashcards.core.Srs
 import kotlinx.serialization.SerialName
@@ -20,6 +24,11 @@ data class Deck(
     val name: String,
     val createdAt: Long,
     val groupId: Long? = null, // sem grupo = fica solto na tela inicial
+    /** No estudo, digitar a resposta antes de virar a ficha. */
+    @ColumnInfo(defaultValue = "0")
+    val typeAnswer: Boolean = false,
+    /** Data da prova (modo prova): até lá, tudo é revisto antes dela. Nula = sem prova. */
+    val examDate: Long? = null,
 )
 
 /** Grupo de decks. Pode ficar dentro de outro grupo ([parentId]). */
@@ -35,13 +44,16 @@ data class Group(
 @Serializable
 @Entity(
     tableName = "cards",
-    indices = [Index("deckId"), Index("due"), Index(value = ["deckId", "state"])],
+    indices = [Index("deckId"), Index("due"), Index(value = ["deckId", "state"]), Index("noteId")],
 )
 data class Card(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val deckId: Long,
     val front: String,
     val back: String,
+    /** Raciocínio, fonte ou exemplo, mostrado no verso depois da resposta. Opcional. */
+    @ColumnInfo(defaultValue = "")
+    val explanation: String = "",
     val tags: List<String> = emptyList(),
     val createdAt: Long,
     override val state: CardState,
@@ -51,21 +63,56 @@ data class Card(
     val lapses: Int,
     override val due: Long,
     val step: Int = 0,
+    /** Nota que gerou a ficha (lacunas, invertida). Nula = ficha avulsa, editada direto. */
+    val noteId: Long? = null,
+    /** Qual ficha da nota: 0 = frente → verso, 1 = invertida; no cloze, o número da lacuna. */
+    @ColumnInfo(defaultValue = "0")
+    val ord: Int = 0,
+    /** FSRS: estabilidade em dias (0 = ainda sem memória do FSRS). */
+    @ColumnInfo(defaultValue = "0")
+    val stability: Double = 0.0,
+    /** FSRS: dificuldade de 1 a 10. */
+    @ColumnInfo(defaultValue = "0")
+    val difficulty: Double = 0.0,
+    /** Quando foi a última resposta (0 = nunca). */
+    @ColumnInfo(defaultValue = "0")
+    val lastReview: Long = 0,
 ) : Scheduled {
-    val srs: Srs get() = Srs(state, ease, interval, reps, lapses, due, step)
+    val srs: Srs get() = Srs(state, ease, interval, reps, lapses, due, step, stability, difficulty, lastReview)
 
-    fun withSrs(s: Srs): Card =
-        copy(state = s.state, ease = s.ease, interval = s.interval, reps = s.reps, lapses = s.lapses, due = s.due, step = s.step)
+    fun withSrs(s: Srs): Card = copy(
+        state = s.state, ease = s.ease, interval = s.interval, reps = s.reps, lapses = s.lapses, due = s.due, step = s.step,
+        stability = s.stability, difficulty = s.difficulty, lastReview = s.lastReview,
+    )
 
     companion object {
-        fun create(deckId: Long, front: String, back: String, tags: List<String>, srs: Srs, now: Long): Card =
+        fun create(deckId: Long, front: String, back: String, tags: List<String>, srs: Srs, now: Long, explanation: String = ""): Card =
             Card(
-                deckId = deckId, front = front, back = back, tags = tags, createdAt = now,
+                deckId = deckId, front = front, back = back, explanation = explanation, tags = tags, createdAt = now,
                 state = srs.state, ease = srs.ease, interval = srs.interval, reps = srs.reps,
                 lapses = srs.lapses, due = srs.due, step = srs.step,
             )
     }
 }
+
+/**
+ * Nota: o "original" de onde saem uma ou mais fichas. No básico, [front] e [back] são a frente e o verso
+ * (com [reverse], também a ficha invertida). No cloze, [front] é o texto com as lacunas e [back] um extra opcional,
+ * mostrado no verso. As fichas guardam a frente e o verso já prontos, então o app web consegue estudá-las.
+ */
+@Serializable
+@Entity(tableName = "notes", indices = [Index("deckId")])
+data class Note(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val deckId: Long,
+    val type: NoteType,
+    val front: String,
+    val back: String = "",
+    val explanation: String = "",
+    val tags: List<String> = emptyList(),
+    val reverse: Boolean = false,
+    val createdAt: Long,
+)
 
 @Serializable
 @Entity(tableName = "reviews", indices = [Index("deckId"), Index("ts"), Index("cardId")])
@@ -76,6 +123,12 @@ data class ReviewLog(
     val ts: Long,
     val grade: Int,
     val wasNew: Boolean,
+    /** Quanto tempo levou para responder (até 60 s; 0 = não medido, como nas revisões antigas). */
+    @ColumnInfo(defaultValue = "0")
+    val durationMs: Int = 0,
+    /** "Acertei, mas chutei": a nota é a que foi escolhida, mas o agendamento usou Difícil. */
+    @ColumnInfo(defaultValue = "0")
+    val guessed: Boolean = false,
 )
 
 /** Chave/valor (configurações, estado do backup), com o valor em JSON. */
@@ -96,7 +149,18 @@ data class Settings(
     val dailyGoal: Int = 20, // meta de revisões por dia
     val theme: ThemeId = ThemeId.AMBER,
     val learningMode: LearningMode = LearningMode.FAST, // como uma ficha nova aprende
-)
+    val reminderEnabled: Boolean = false, // lembrete diário
+    val reminderHour: Int = 20,
+    val reminderMinute: Int = 0,
+    /** Fichas da mesma nota (invertida, lacunas): só uma por dia. */
+    val burySiblings: Boolean = true,
+    /** Algoritmo de repetição: o clássico do app ou o FSRS. */
+    val algorithm: Algorithm = Algorithm.CLASSIC,
+    /** FSRS: chance de lembrar que cada revisão mira (0,70 a 0,97). */
+    val retention: Double = 0.9,
+) {
+    val scheduler: SchedulerConfig get() = SchedulerConfig(learningMode, algorithm, retention)
+}
 
 @Serializable
 data class BackupState(
@@ -114,4 +178,6 @@ data class Backup(
     val cards: List<Card>,
     val reviews: List<ReviewLog> = emptyList(),
     val settings: Settings = Settings(),
+    /** Notas (lacunas, invertidas). O app web ignora este campo e estuda as fichas normalmente. */
+    val notes: List<Note> = emptyList(),
 )

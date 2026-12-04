@@ -6,6 +6,7 @@ import io.github.lhpalma.flashcards.core.CardState
 import io.github.lhpalma.flashcards.core.DAY_MS
 import io.github.lhpalma.flashcards.core.LearningMode
 import io.github.lhpalma.flashcards.core.MIN
+import io.github.lhpalma.flashcards.core.NoteType
 import io.github.lhpalma.flashcards.core.ParsedCard
 import io.github.lhpalma.flashcards.core.addDays
 import io.github.lhpalma.flashcards.core.groupPath
@@ -120,6 +121,200 @@ class RepositoryTest {
         assertEquals(5, counts.getValue(b).total)
     }
 
+    @Test fun `estudar varios decks intercala as fichas entre eles`() = runBlocking {
+        repo.saveSettings(Settings(newPerDay = 3))
+        val a = repo.importDeck(listOf("A"), cards(3, "a")).deckId
+        val b = repo.importDeck(listOf("B"), cards(3, "b")).deckId
+        val queue = repo.buildQueue(listOf(a, b), System.currentTimeMillis())
+        assertEquals(listOf(a, b, a, b, a, b), queue.map { it.deckId })
+        assertEquals(listOf("a1", "b1", "a2", "b2", "a3", "b3"), queue.map { it.front })
+    }
+
+    @Test fun `estudo por tag, so as erradas hoje e revisao rapida`() = runBlocking {
+        val deck = repo.importDeck(
+            listOf("D"),
+            listOf(ParsedCard("a", "1", listOf("verbos")), ParsedCard("b", "2", listOf("verbos")), ParsedCard("c", "3", listOf("nomes"))),
+        ).deckId
+        val now = System.currentTimeMillis()
+        assertEquals(listOf("a", "b"), repo.buildQueue(listOf(deck), now, "verbos").map { it.front })
+        assertEquals(listOf("c"), repo.buildQueue(listOf(deck), now, "nomes").map { it.front })
+
+        val (a, b, c) = dao.cardsOfDeck(deck).sortedBy { it.id }
+        repo.gradeCard(a.id, 1, now)
+        repo.gradeCard(c.id, 1, now)
+        repo.gradeCard(b.id, 3, now)
+        assertEquals(listOf("a", "c"), repo.missedToday(listOf(deck), now).map { it.front })
+        assertEquals(listOf("a"), repo.missedToday(listOf(deck), now, "verbos").map { it.front })
+
+        // A revisão rápida traz todas, inclusive as que não vencem hoje.
+        assertEquals(listOf("a", "b", "c"), repo.cramCards(listOf(deck)).map { it.front })
+        assertEquals(listOf("c"), repo.cramCards(null, "nomes").map { it.front })
+    }
+
+    @Test fun `nota de lacunas cria uma ficha por lacuna e editar nao perde o agendamento`() = runBlocking {
+        val deck = repo.createDeck("D")
+        val id = repo.saveNote(deck, null, NoteType.CLOZE, "O {{rápido}} e o {{lento}}", "extra", "", listOf("t"), reverse = false)
+        val note = dao.note(id)!!
+        assertEquals("O {{c1::rápido}} e o {{c2::lento}}", note.front) // atalhos numerados ao salvar
+        val cards = dao.cardsOfNote(id).sortedBy { it.ord }
+        assertEquals(listOf(1, 2), cards.map { it.ord })
+        assertEquals("O [...] e o lento", cards[0].front)
+        assertEquals("O [rápido] e o lento\n\nextra", cards[0].back)
+
+        // Estuda a lacuna 1, depois edita: some a lacuna 2, entra a 3. A 1 mantém o agendamento.
+        val studied = repo.gradeCard(cards[0].id, 3, System.currentTimeMillis())
+        repo.saveNote(deck, note, NoteType.CLOZE, "O {{c1::rápido}} e o lento {{c3::sempre}}", "", "", listOf("t"), reverse = false)
+        val after = dao.cardsOfNote(id).associateBy { it.ord }
+        assertEquals(setOf(1, 3), after.keys)
+        assertEquals(studied.due, after.getValue(1).due)
+        assertEquals(CardState.NEW, after.getValue(3).state)
+
+        repo.deleteNote(id)
+        assertEquals(0, dao.cardsOfDeck(deck).size)
+        assertNull(dao.note(id))
+    }
+
+    @Test fun `importa linha com lacunas do Anki e exporta a nota uma vez so`() = runBlocking {
+        val deck = repo.importDeck(
+            listOf("Livro"),
+            listOf(ParsedCard("{{c1::Fêmur}} é o maior {{c2::osso}}", "anatomia", listOf("ossos")), ParsedCard("a", "b", emptyList())),
+        )
+        assertEquals(3, deck.added) // 2 lacunas + 1 ficha comum
+        assertEquals(0, repo.addCards(deck.deckId, listOf(ParsedCard("{{c1::Fêmur}} é o maior {{c2::osso}}", "x", emptyList())))) // repetida
+        val rows = repo.ankiRows(deck.deckId)
+        assertEquals(listOf("{{c1::Fêmur}} é o maior {{c2::osso}}", "a"), rows.map { it.front })
+    }
+
+    @Test fun `backup leva as notas e apagar o deck apaga as notas`() = runBlocking {
+        val deck = repo.createDeck("D")
+        val id = repo.saveNote(deck, null, NoteType.CLOZE, "{{a}} {{b}}", "", "", emptyList(), reverse = false)
+        val text = repo.encodeBackup(repo.exportBackup())
+        repo.importBackup(repo.decodeBackup(text))
+        assertEquals("{{c1::a}} {{c2::b}}", dao.note(id)!!.front)
+        assertEquals(2, dao.cardsOfNote(id).size)
+        repo.deleteDeck(deck)
+        assertEquals(0, dao.allNotes().size)
+    }
+
+    @Test fun `ligar a invertida numa ficha avulsa cria a irma sem perder o agendamento`() = runBlocking {
+        val deck = repo.createDeck("D")
+        repo.saveCard(deck, null, "dog", "cão", listOf("t"))
+        val studied = repo.gradeCard(dao.cardsOfDeck(deck).single().id, 3, System.currentTimeMillis())
+        val id = repo.saveNote(deck, null, NoteType.BASIC, "dog", "cão", "", listOf("t"), reverse = true, fromCard = studied)
+        val cards = dao.cardsOfNote(id).sortedBy { it.ord }
+        assertEquals(listOf(0, 1), cards.map { it.ord })
+        assertEquals(studied.id, cards[0].id)
+        assertEquals(studied.due, cards[0].due)
+        assertEquals("cão" to "dog", cards[1].front to cards[1].back)
+
+        // Desligar a invertida apaga só ela.
+        repo.saveNote(deck, dao.note(id), NoteType.BASIC, "dog", "cão", "", listOf("t"), reverse = false)
+        assertEquals(listOf(studied.id), dao.cardsOfDeck(deck).map { it.id })
+    }
+
+    @Test fun `fichas irmas nao vem juntas no mesmo dia, a nao ser que o ajuste mande`() = runBlocking {
+        val deck = repo.createDeck("D")
+        repo.saveNote(deck, null, NoteType.BASIC, "dog", "cão", "", emptyList(), reverse = true)
+        repo.saveCard(deck, null, "cat", "gato", emptyList())
+        val now = System.currentTimeMillis()
+        val first = repo.buildQueue(listOf(deck), now)
+        assertEquals(listOf("dog", "cat"), first.map { it.front }) // a invertida fica para outro dia
+
+        repo.gradeCard(first[0].id, 3, now) // estudou a da frente hoje: a irmã continua de fora
+        assertEquals(listOf("cat"), repo.buildQueue(listOf(deck), now).map { it.front })
+
+        repo.saveSettings(Settings(burySiblings = false))
+        assertEquals(listOf("cão", "cat"), repo.buildQueue(listOf(deck), now).map { it.front })
+    }
+
+    @Test fun `a contagem de novas da tela inicial bate com a fila quando ha irmas`() = runBlocking {
+        val deck = repo.createDeck("D")
+        repo.saveNote(deck, null, NoteType.CLOZE, "{{a}} {{b}} {{c}}", "", "", emptyList(), reverse = false)
+        repo.saveCard(deck, null, "x", "y", emptyList())
+        val now = System.currentTimeMillis()
+        assertEquals(repo.buildQueue(listOf(deck), now).size, repo.observeCounts(flowOf(now)).first().getValue(deck).fresh)
+        assertEquals(2, repo.observeCounts(flowOf(now)).first().getValue(deck).fresh)
+        repo.saveSettings(Settings(burySiblings = false))
+        assertEquals(4, repo.observeCounts(flowOf(now)).first().getValue(deck).fresh)
+    }
+
+    @Test fun `a resposta grava o tempo que levou`() = runBlocking {
+        val deck = repo.importDeck(listOf("D"), cards(1)).deckId
+        repo.gradeCard(dao.cardsOfDeck(deck).single().id, 3, System.currentTimeMillis(), durationMs = 4200)
+        assertEquals(4200, dao.allReviews().single().durationMs)
+    }
+
+    @Test fun `chute agenda como Dificil e fica no historico`() = runBlocking {
+        val deck = repo.importDeck(listOf("D"), cards(2)).deckId
+        val (a, b) = dao.cardsOfDeck(deck)
+        val now = System.currentTimeMillis()
+        val review = { c: io.github.lhpalma.flashcards.data.Card -> c.copy(state = CardState.REVIEW, interval = 10, ease = 2.5) }
+        dao.updateCard(review(a)); dao.updateCard(review(b))
+        val honest = repo.gradeCard(a.id, 3, now)
+        val guess = repo.gradeCard(b.id, 3, now, guessed = true)
+        assertEquals(25, honest.interval)
+        assertEquals(12, guess.interval) // como Difícil
+        val log = dao.allReviews().single { it.cardId == b.id }
+        assertEquals(3, log.grade)
+        assertTrue(log.guessed)
+    }
+
+    @Test fun `modo prova espalha revisoes, limita prazos e aumenta as novas`() = runBlocking {
+        repo.saveSettings(Settings(newPerDay = 2))
+        val deck = repo.importDeck(listOf("D"), cards(30)).deckId
+        val now = System.currentTimeMillis()
+        val exam = addDays(now, 10) + 9 * 3_600_000L
+        val examDay = io.github.lhpalma.flashcards.core.startOfDay(exam)
+        val (r1, r2) = dao.cardsOfDeck(deck).sortedBy { it.id }
+        dao.updateCard(r1.copy(state = CardState.REVIEW, interval = 40, due = addDays(now, 40)))
+        dao.updateCard(r2.copy(state = CardState.REVIEW, interval = 3, due = addDays(now, 3)))
+
+        repo.setExamDate(deck, exam, now)
+        assertTrue(dao.card(r1.id)!!.due < examDay) // a de depois da prova foi trazida para antes
+        assertEquals(addDays(now, 3), dao.card(r2.id)!!.due) // a que já caía antes não mudou
+
+        // 28 novas em 10 dias: 3 por dia, acima do limite normal de 2.
+        assertEquals(3, repo.observeCounts(flowOf(now)).first().getValue(deck).fresh)
+        assertEquals(3, repo.buildQueue(listOf(deck), now).count { it.state == CardState.NEW })
+
+        // Resposta "Fácil" numa revisão longa: o prazo fica antes da prova.
+        val graded = repo.gradeCard(r2.id, 4, now)
+        assertTrue(graded.due < examDay)
+
+        repo.setExamDate(deck, null, now)
+        assertNull(dao.deck(deck)!!.examDate)
+    }
+
+    @Test fun `ligar o FSRS calibra pelo historico e as respostas passam a usar o FSRS`() = runBlocking {
+        val deck = repo.importDeck(listOf("D"), cards(2)).deckId
+        val (a, b) = dao.cardsOfDeck(deck).sortedBy { it.id }
+        val day = DAY_MS
+        val t0 = System.currentTimeMillis() - 10 * day
+        // Histórico no clássico: a ficha a foi estudada 3 vezes; a b nunca.
+        repo.gradeCard(a.id, 3, t0)
+        repo.gradeCard(a.id, 3, t0 + day)
+        repo.gradeCard(a.id, 3, t0 + 4 * day)
+        dao.updateCard(dao.card(a.id)!!.copy(stability = 0.0, difficulty = 0.0)) // como se viesse de antes do FSRS
+        val dueBefore = dao.card(a.id)!!.due
+
+        repo.saveSettings(Settings(algorithm = io.github.lhpalma.flashcards.core.Algorithm.FSRS))
+        assertEquals(1, repo.calibrateFsrs())
+        val calibrated = dao.card(a.id)!!
+        assertTrue(calibrated.stability > 0)
+        assertEquals(dueBefore, calibrated.due) // calibrar não mexe no prazo
+        assertEquals(0.0, dao.card(b.id)!!.stability, 0.0) // nova continua sem memória
+
+        val now = System.currentTimeMillis()
+        val graded = repo.gradeCard(b.id, 3, now)
+        assertEquals(io.github.lhpalma.flashcards.core.Fsrs.interval(io.github.lhpalma.flashcards.core.Fsrs.initialStability(3), 0.9), graded.interval)
+        assertEquals(now, graded.lastReview)
+
+        // Os campos novos vão no backup.
+        val text = repo.encodeBackup(repo.exportBackup())
+        repo.importBackup(repo.decodeBackup(text))
+        assertEquals(calibrated.stability, dao.card(a.id)!!.stability, 1e-9)
+    }
+
     @Test fun `contagens separam as fichas em espera e guardam a primeira a voltar`() = runBlocking {
         val deck = repo.importDeck(listOf("D"), cards(3)).deckId
         val now = System.currentTimeMillis()
@@ -199,6 +394,17 @@ class RepositoryTest {
         assertEquals(3, dao.cardsOfDeck(r.deckId).size)
         assertEquals(1, dao.allReviews().size)
         assertEquals(Settings(newPerDay = 15, theme = ThemeId.WINE, learningMode = LearningMode.STRICT), repo.settings())
+    }
+
+    @Test fun `explicacao e salva, editada e vai no backup`() = runBlocking {
+        val deck = repo.createDeck("D")
+        repo.saveCard(deck, null, "f", "v", emptyList(), "porque sim")
+        val card = dao.cardsOfDeck(deck).single()
+        assertEquals("porque sim", card.explanation)
+        repo.saveCard(deck, card, "f", "v", emptyList(), "outro motivo")
+        val text = repo.encodeBackup(repo.exportBackup())
+        repo.importBackup(repo.decodeBackup(text))
+        assertEquals("outro motivo", dao.card(card.id)!!.explanation)
     }
 
     @Test fun `le um backup feito pelo app web (versao 1, sem grupos nem step)`() = runBlocking {

@@ -9,6 +9,10 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
 import androidx.activity.ComponentActivity
@@ -88,7 +92,11 @@ class ScreenshotTest {
             "to borrow" to "pegar emprestado", "likewise" to "do mesmo modo", "the fog" to "a neblina", "to rely on" to "contar com",
             "the ladder" to "a escada (de mão)", "meanwhile" to "enquanto isso", "to shrink" to "encolher", "the knee" to "o joelho",
         )
-        val en = repo.importDeck(listOf("Idiomas", "Inglês"), words.map { ParsedCard(it.first, it.second, listOf("vocabulário")) }).deckId
+        val en = repo.importDeck(listOf("Idiomas", "Inglês"), words.map {
+            val why = if (it.first == "the bread") "Incontável em inglês: \"a piece of bread\", nunca \"a bread\"." else ""
+            ParsedCard(it.first, it.second, listOf("vocabulário"), why)
+        }).deckId
+        app.repo.setTypeAnswer(en, true) // o deck de inglês pede para digitar a resposta
         repo.importDeck(
             listOf("Idiomas", "Francês"),
             listOf(ParsedCard("bonjour", "olá", listOf("saudações")), ParsedCard("merci", "obrigado", listOf("saudações"))),
@@ -107,23 +115,34 @@ class ScreenshotTest {
         val now = System.currentTimeMillis()
         dao.cardsOfDeck(en).take(6).forEachIndexed { i, c ->
             val interval = listOf(1, 3, 8, 21, 40, 2)[i]
-            dao.updateCard(c.copy(state = CardState.REVIEW, interval = interval, reps = 2, due = addDays(now, if (i < 2) 0 else interval)))
+            dao.updateCard(c.copy(state = CardState.REVIEW, interval = interval, reps = 2, lapses = if (i == 2) 7 else 0, due = addDays(now, if (i < 2) 0 else interval)))
         }
         dao.cardsOfDeck(anat).forEach { dao.updateCard(it.copy(state = CardState.REVIEW, interval = 30, reps = 3, due = addDays(now, 12))) }
         dao.cardsOfDeck(book).forEach { dao.updateCard(it.copy(state = CardState.REVIEW, interval = 5, reps = 1, due = addDays(now, 2))) }
+        repo.saveNote(
+            book, null, io.github.lhpalma.flashcards.core.NoteType.CLOZE,
+            "O Sistema 1 opera de forma {{automática}} e {{rápida}}, com pouco ou nenhum {{esforço}}.",
+            "Kahneman, Rápido e Devagar, cap. 1", "", listOf("cap1"), reverse = false,
+        )
 
         // Histórico de estudo dos últimos meses, para o mapa de calor e a sequência.
         val logs = mutableListOf<ReviewLog>()
+        val enCards = dao.cardsOfDeck(en)
         for (d in 0 until 120) {
             val n = when {
                 d < 9 -> 6 + (d * 7) % 25
                 d % 5 == 0 || d % 7 == 3 -> 0
                 else -> (d * 13) % 34
             }
-            repeat(n) { k -> logs += ReviewLog(cardId = 1, deckId = en, ts = now - d * DAY_MS - k * 60_000L, grade = if (k % 5 == 0) 1 else 3, wasNew = false) }
+            repeat(n) { k ->
+                val card = enCards[(d + k) % enCards.size]
+                val ms = if (card.front == "to rely on") 14_000 + k * 300 else 2_500 + ((d * 7 + k * 13) % 6) * 900
+                logs += ReviewLog(cardId = card.id, deckId = en, ts = now - d * DAY_MS - k * 60_000L, grade = if (k % 5 == 0) 1 else 3, wasNew = false, durationMs = ms)
+            }
         }
         dao.insertReviews(logs)
         repo.markBackup(now - 2 * DAY_MS)
+        repo.setExamDate(en, addDays(now, 9) + 9 * 3_600_000L, now) // prova de inglês daqui a 9 dias
     }
 
     @Test
@@ -145,24 +164,79 @@ class ScreenshotTest {
         rule.onNodeWithText("CANCELAR").performClick()
 
         rule.onNodeWithText("▶ ESTUDAR TUDO", substring = true).performClick()
-        waitText("TOQUE PARA VER A RESPOSTA")
+        waitText("FRENTE")
+        rule.onNodeWithContentDescription("Sua resposta").performTextInput("a pao")
         shot("03-study-front")
-        rule.onNodeWithText("▶ MOSTRAR RESPOSTA").performClick()
+        rule.onNodeWithText("▶ CONFERIR").performClick()
         rule.mainClock.advanceTimeBy(800)
         waitText("QUÃO BEM VOCÊ LEMBROU")
+        rule.onNodeWithText("? ACERTEI, MAS CHUTEI").performClick()
         shot("04-study-back")
         rule.onNodeWithContentDescription("Bom", substring = true).performClick()
         rule.mainClock.advanceTimeBy(800)
-        waitText("TOQUE PARA VER A RESPOSTA")
+        waitText("FRENTE")
         rule.onNodeWithContentDescription("Sair do estudo").performClick()
 
         waitDesc("Abrir deck Inglês")
         rule.onNodeWithContentDescription("Abrir deck Inglês").performClick()
         waitText("DISTRIBUIÇÃO POR ESTÁGIO")
         shot("05-deck")
+        // Estudo personalizado: revisão rápida de uma tag. É treino, então o agendamento não pode mudar.
+        val before = runBlocking { app.db.dao().allCards().associate { it.id to it.due } }
+        rule.onNodeWithText("ESTUDO PERSONALIZADO").performClick()
+        waitText("REVISÃO RÁPIDA")
+        shot("05b-custom-study")
+        rule.onNodeWithText("▶ REVISÃO RÁPIDA").performClick()
+        waitText("FRENTE")
+        rule.onNodeWithContentDescription("Sua resposta").performTextInput("o pao")
+        rule.onNodeWithText("▶ CONFERIR").performClick()
+        rule.mainClock.advanceTimeBy(800)
+        waitText("QUÃO BEM VOCÊ LEMBROU")
+        shot("05c-cram-back")
+        rule.onNodeWithContentDescription("Acertei").performClick()
+        rule.mainClock.advanceTimeBy(800)
+        rule.onNodeWithContentDescription("Sair do estudo").performClick()
+        waitText("DISTRIBUIÇÃO POR ESTÁGIO")
+        check(runBlocking { app.db.dao().allCards().associate { it.id to it.due } } == before) { "a revisão rápida mudou o agendamento" }
+
+        // Gerar fichas com IA, com um servidor falso no lugar da API (nenhuma chamada real, nenhuma chave real).
+        val api = okhttp3.mockwebserver.MockWebServer().apply { start() }
+        app.generator = io.github.lhpalma.flashcards.ai.CardGenerator(api.url("/").toString().trimEnd('/'))
+        app.secrets.setApiKey("sk-ant-api03-teste")
+        val cardsJson = """{"cards":[
+            {"type":"basic","front":"What does 'to wonder' mean?","back":"perguntar-se","explanation":"Usado para dúvidas internas: I wonder why.","tags":["verbos"]},
+            {"type":"cloze","front":"{{c1::Although}} it rained, we went out.","back":"","explanation":"Although = embora, antes da oração.","tags":["conectivos"]},
+            {"type":"basic","front":"Translate: the fog","back":"a neblina","explanation":"","tags":["natureza"]}
+        ]}"""
+        api.enqueue(
+            okhttp3.mockwebserver.MockResponse().setHeader("content-type", "application/json").setBody(
+                """{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":${kotlinx.serialization.json.JsonPrimitive(cardsJson)}}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":20}}""",
+            ),
+        )
+        rule.onNodeWithText("GERAR COM IA").performClick()
+        waitText("COLAR TEXTO")
+        rule.onNodeWithContentDescription("Material").performTextInput("Although it rained, we went out. I wonder why the fog was so thick.")
+        shot("05d-generate")
+        rule.onNodeWithText("▶ GERAR FICHAS").performClick()
+        rule.waitUntil(20_000) { rule.onAllNodesWithText("SALVAR", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("TRANSLATE: THE FOG").performClick() // descarta uma
+        shot("05e-generate-review")
+        rule.onNodeWithText("SALVAR 2 FICHAS").performClick()
+        waitText("fichas geradas com IA")
+        api.shutdown()
+        shot("05f-deck-after-generate")
+
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("THE BREAD"))
         rule.onNodeWithText("THE BREAD").performClick()
         waitText("EDITAR FICHA")
         shot("06-card-editor")
+        rule.onNodeWithText("CANCELAR").performClick()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("[+] NOVA FICHA"))
+        rule.onNodeWithText("[+] NOVA FICHA").performClick()
+        waitText("NOVA FICHA")
+        rule.onNodeWithText("LACUNAS").performClick()
+        rule.onNodeWithContentDescription("Texto").performTextInput("A mitocôndria produz {{ATP}} por {{respiração celular}}.")
+        shot("06b-cloze-editor")
         rule.onNodeWithText("CANCELAR").performClick()
         rule.onNodeWithContentDescription("Voltar").performClick()
 
@@ -170,16 +244,37 @@ class ScreenshotTest {
         rule.onNodeWithContentDescription("Progresso").performClick()
         waitText("ÚLTIMAS 22 SEMANAS")
         shot("07-progress")
+        rule.onNodeWithText("PRÓXIMOS 30 DIAS").performScrollTo()
+        shot("07b-progress-forecast")
+        rule.onNodeWithText("AS MAIS LENTAS · LEMBRA, MAS COM ESFORÇO").performScrollTo()
+        shot("07c-progress-retention-time")
         rule.onNodeWithContentDescription("Voltar").performClick()
 
         waitDesc("Configurações")
         rule.onNodeWithContentDescription("Configurações").performClick()
         waitText("TEMA DA TELA")
         shot("08-settings")
+        rule.onNodeWithText("FSRS").performClick()
+        waitText("META DE RETENÇÃO")
+        rule.onNodeWithText("META DE RETENÇÃO").performScrollTo()
+        shot("08b-settings-fsrs")
+        rule.onNodeWithText("SÁLVIA").performScrollTo()
         rule.onNodeWithText("SÁLVIA").performClick()
         rule.waitUntil(10_000) { rule.onAllNodes(hasText("SÁLVIA") and isSelected()).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithContentDescription("Voltar").performClick()
         waitText("INGLÊS")
         shot("09-decks-sage")
+
+        // Fichas de lacuna: o deck mostra de onde vem cada ficha, e o estudo esconde só o trecho da vez.
+        rule.onNodeWithContentDescription("Abrir deck Rápido e Devagar").performScrollTo().performClick()
+        waitText("LACUNA 1")
+        shot("10-deck-cloze")
+        rule.onNodeWithText("▶ ESTUDAR", substring = true).performClick()
+        waitText("FRENTE · LACUNA 1")
+        shot("11-cloze-front")
+        rule.onNodeWithText("▶ MOSTRAR RESPOSTA").performClick()
+        rule.mainClock.advanceTimeBy(800)
+        waitText("VERSO · LACUNA 1")
+        shot("12-cloze-back")
     }
 }

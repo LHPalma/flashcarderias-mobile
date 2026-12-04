@@ -7,7 +7,11 @@ import android.provider.OpenableColumns
 import io.github.lhpalma.flashcards.data.AppDatabase
 import io.github.lhpalma.flashcards.data.Repository
 import io.github.lhpalma.flashcards.data.ThemeId
+import io.github.lhpalma.flashcards.reminder.ReminderScheduler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,6 +25,19 @@ class FlashcardsApp : Application() {
     val repo: Repository by lazy { Repository(db) }
     val prefs: AppPrefs by lazy { AppPrefs(this) }
     val files: Files by lazy { Files(this) }
+    val secrets: Secrets by lazy { Secrets(this) }
+    /** Gerador de fichas com IA. É `var` para os testes trocarem por um que fala com um servidor falso. */
+    var generator: io.github.lhpalma.flashcards.ai.CardGenerator = io.github.lhpalma.flashcards.ai.CardGenerator()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    override fun onCreate() {
+        super.onCreate()
+        // Garante que o lembrete diário continua agendado (por exemplo, depois de restaurar um backup com ele ligado).
+        scope.launch {
+            val s = repo.settings()
+            if (s.reminderEnabled) runCatching { ReminderScheduler.apply(this@FlashcardsApp, s, replace = false) }
+        }
+    }
 }
 
 /** Preferências deste aparelho que não entram no backup. */
@@ -54,10 +71,35 @@ class AppPrefs(context: Context) {
     }
 }
 
+/**
+ * Chave da API da Anthropic, para gerar fichas com IA. Fica num arquivo próprio, que não entra no backup em JSON
+ * nem no backup automático do Android: só neste aparelho.
+ */
+class Secrets(context: Context) {
+    private val sp = context.getSharedPreferences("fc_secret", Context.MODE_PRIVATE)
+    private val _apiKey = MutableStateFlow(sp.getString(KEY, null)?.takeIf { it.isNotBlank() })
+    val apiKey: StateFlow<String?> = _apiKey.asStateFlow()
+
+    fun setApiKey(key: String?) {
+        val clean = key?.trim()?.takeIf { it.isNotEmpty() }
+        sp.edit().apply { if (clean == null) remove(KEY) else putString(KEY, clean) }.apply()
+        _apiKey.value = clean
+    }
+
+    private companion object {
+        const val KEY = "anthropic_api_key"
+    }
+}
+
 /** Leitura e escrita de arquivos escolhidos pelo usuário (seletor de arquivos do Android). */
 class Files(private val context: Context) {
     suspend fun readText(uri: Uri): String = withContext(Dispatchers.IO) {
         context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+            ?: throw IllegalStateException("Não consegui abrir o arquivo.")
+    }
+
+    suspend fun readBytes(uri: Uri): ByteArray = withContext(Dispatchers.IO) {
+        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
             ?: throw IllegalStateException("Não consegui abrir o arquivo.")
     }
 

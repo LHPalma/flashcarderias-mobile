@@ -5,6 +5,8 @@ import androidx.room.Insert
 import androidx.room.Query
 import androidx.room.Update
 import androidx.room.Upsert
+import io.github.lhpalma.flashcards.core.Answer
+import io.github.lhpalma.flashcards.core.CardState
 import io.github.lhpalma.flashcards.core.GradeAt
 import kotlinx.coroutines.flow.Flow
 
@@ -20,6 +22,12 @@ data class DeckCountRow(
 )
 
 data class DeckTally(val deckId: Long, val n: Int)
+
+/** Ficha reduzida ao que as estatísticas usam. */
+data class CardInfo(val id: Long, val deckId: Long, val front: String, val tags: List<String>, val state: CardState, val due: Long)
+
+/** Ficha que veio de uma nota, reduzida ao que a regra das irmãs usa. */
+data class NoteCardRow(val id: Long, val deckId: Long, val noteId: Long, val state: CardState, val due: Long)
 
 @Dao
 interface FlashDao {
@@ -45,6 +53,12 @@ interface FlashDao {
 
     @Query("UPDATE decks SET name = :name WHERE id = :id")
     suspend fun renameDeck(id: Long, name: String)
+
+    @Query("UPDATE decks SET examDate = :examDate WHERE id = :id")
+    suspend fun setExamDate(id: Long, examDate: Long?)
+
+    @Query("UPDATE decks SET typeAnswer = :on WHERE id = :id")
+    suspend fun setTypeAnswer(id: Long, on: Boolean)
 
     @Query("UPDATE decks SET groupId = :groupId WHERE id = :id")
     suspend fun moveDeck(id: Long, groupId: Long?)
@@ -140,6 +154,44 @@ interface FlashDao {
     )
     fun observeDeckCounts(now: Long, endOfDay: Long): Flow<List<DeckCountRow>>
 
+    /* ---------- notas ---------- */
+
+    @Insert
+    suspend fun insertNote(note: Note): Long
+
+    @Insert
+    suspend fun insertNotes(notes: List<Note>)
+
+    @Update
+    suspend fun updateNote(note: Note)
+
+    @Query("SELECT * FROM notes WHERE id = :id")
+    suspend fun note(id: Long): Note?
+
+    @Query("SELECT * FROM notes WHERE deckId = :deckId")
+    fun observeNotesOfDeck(deckId: Long): Flow<List<Note>>
+
+    @Query("SELECT * FROM notes")
+    suspend fun allNotes(): List<Note>
+
+    @Query("SELECT front FROM notes WHERE deckId = :deckId")
+    suspend fun noteFrontsOfDeck(deckId: Long): List<String>
+
+    @Query("SELECT * FROM cards WHERE noteId = :noteId")
+    suspend fun cardsOfNote(noteId: Long): List<Card>
+
+    @Query("DELETE FROM cards WHERE noteId = :noteId")
+    suspend fun deleteCardsOfNote(noteId: Long)
+
+    @Query("DELETE FROM notes WHERE id = :id")
+    suspend fun deleteNote(id: Long)
+
+    @Query("DELETE FROM notes WHERE deckId = :deckId")
+    suspend fun deleteNotesOfDeck(deckId: Long)
+
+    @Query("DELETE FROM notes")
+    suspend fun clearNotes()
+
     /* ---------- revisões ---------- */
 
     @Insert
@@ -157,11 +209,29 @@ interface FlashDao {
     @Query("SELECT deckId, COUNT(*) AS n FROM reviews WHERE ts >= :since AND wasNew = 1 GROUP BY deckId")
     suspend fun newStarted(since: Long): List<DeckTally>
 
+    @Query("SELECT DISTINCT cardId FROM reviews WHERE ts >= :since")
+    suspend fun studiedSince(since: Long): List<Long>
+
+    @Query("SELECT DISTINCT cardId FROM reviews WHERE ts >= :since")
+    fun observeStudiedSince(since: Long): Flow<List<Long>>
+
+    @Query("SELECT id, deckId, noteId, state, due FROM cards WHERE noteId IS NOT NULL")
+    fun observeNoteCards(): Flow<List<NoteCardRow>>
+
+    @Query("SELECT DISTINCT cardId FROM reviews WHERE ts >= :since AND grade = 1")
+    suspend fun missedSince(since: Long): List<Long>
+
     @Query("SELECT MIN(ts) FROM reviews")
     suspend fun firstReviewTs(): Long?
 
     @Query("SELECT COUNT(*) FROM reviews WHERE ts > :after")
     suspend fun reviewsAfter(after: Long): Int
+
+    @Query("SELECT cardId, deckId, ts, grade, wasNew, durationMs, guessed FROM reviews WHERE ts >= :since")
+    fun observeAnswersSince(since: Long): Flow<List<Answer>>
+
+    @Query("SELECT id, deckId, front, tags, state, due FROM cards")
+    fun observeCardInfo(): Flow<List<CardInfo>>
 
     @Query("SELECT COUNT(*) FROM reviews")
     fun observeReviewCount(): Flow<Int>
