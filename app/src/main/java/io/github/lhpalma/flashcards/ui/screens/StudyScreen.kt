@@ -77,6 +77,9 @@ import io.github.lhpalma.flashcards.core.clozeRender
 import io.github.lhpalma.flashcards.core.compareAnswer
 import io.github.lhpalma.flashcards.core.StudyMode
 import io.github.lhpalma.flashcards.core.practiceStep
+import io.github.lhpalma.flashcards.core.dayNumber
+import io.github.lhpalma.flashcards.core.formatPracticeDone
+import io.github.lhpalma.flashcards.core.parsePracticeDone
 import io.github.lhpalma.flashcards.core.buildTree
 import io.github.lhpalma.flashcards.core.findNode
 import io.github.lhpalma.flashcards.core.formatCountdown
@@ -109,6 +112,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 data class StudyUi(
     val title: String = "…",
@@ -136,6 +141,8 @@ data class StudyUi(
     val deckNames: Map<Long, String> = emptyMap(), // contexto para a explicação da IA
     val ai: ExplainState = ExplainState.Idle, // explicação da IA da ficha da vez
     val editing: String? = null, // explicação sendo escrita (o diálogo fica aberto enquanto não é nulo)
+    val doneBefore: Int = 0, // fichas já feitas hoje antes desta sessão (o contador conta o dia, não só a sessão)
+    val resumed: Boolean = false, // treino retomado de onde parou (mostra "Recomeçar")
 ) {
     /**
      * Qual ficha vem agora: uma ficha que você errou (1 min) ou achou difícil (6 min) só volta quando esse
@@ -182,6 +189,11 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
     val ui = MutableStateFlow(StudyUi())
     private var busy = false
 
+    // Treino: as fichas já acertadas hoje ficam guardadas, para continuar de onde parou ao sair e entrar de novo.
+    private val practiceKey = "$scope/${studyMode.route}/${tag ?: ""}"
+    private val practiceDone = HashSet<Long>()
+    private var practiceAll: List<Card> = emptyList()
+
     // Quando a ficha da vez apareceu, para medir o tempo de resposta. A "apresentação" muda a cada ficha mostrada,
     // inclusive quando a mesma ficha volta.
     private var shownKey: Pair<Long?, Int>? = null
@@ -222,10 +234,26 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
                 }
             }
             val now = System.currentTimeMillis()
-            val queue = when (studyMode) {
+            val full = when (studyMode) {
                 StudyMode.DUE -> repo.buildQueue(deckIds, now, tag)
                 StudyMode.MISSED -> repo.missedToday(deckIds, now, tag)
-                StudyMode.CRAM -> repo.cramCards(deckIds, tag)
+                StudyMode.CRAM -> repo.cramCards(deckIds, tag, now)
+            }
+            var queue = full
+            val doneBefore = if (studyMode.practice) {
+                practiceAll = full
+                practiceDone += parsePracticeDone(app.prefs.practiceProgress(practiceKey), dayNumber(now))
+                queue = full.filter { it.id !in practiceDone }
+                if (queue.isEmpty()) { // tudo visto hoje: começa de novo
+                    practiceDone.clear()
+                    app.prefs.setPracticeProgress(practiceKey, null)
+                    queue = full
+                }
+                full.size - queue.size
+            } else {
+                // Fichas já respondidas hoje que não voltam nesta fila (as de Errei/Difícil voltam e contam de novo).
+                val inQueue = full.mapTo(HashSet()) { it.id }
+                repo.studiedToday(deckIds, now, tag).count { it !in inQueue }
             }
             ui.update {
                 it.copy(
@@ -234,6 +262,8 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
                     typeDecks = repo.typeAnswerDecks(),
                     notes = repo.allNotes().associateBy { n -> n.id },
                     deckNames = app.db.dao().decks().associate { d -> d.id to d.name },
+                    doneBefore = doneBefore,
+                    resumed = studyMode.practice && doneBefore > 0,
                 )
             }
             markShown()
@@ -317,7 +347,10 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
         viewModelScope.launch {
             try {
                 val now = System.currentTimeMillis()
-                val updated = repo.gradeCard(current.id, g, now, answerDuration(shownAt, now), ui.value.guessed, unknown = ui.value.learning)
+                // Grava mesmo se a pessoa sair da tela logo depois de responder (a tela fechando cancela o resto).
+                val updated = withContext(NonCancellable) {
+                    repo.gradeCard(current.id, g, now, answerDuration(shownAt, now), ui.value.guessed, unknown = ui.value.learning)
+                }
                 change { s ->
                     val rest = s.queue.filter { it != updated.id }
                     // Fichas ainda em aprendizado e com prazo curto voltam ao fim da fila desta sessão.
@@ -345,9 +378,29 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
         }
     }
 
-    /** Resposta no treino: nada é gravado no banco. "Errei" (1) volta para o fim da fila; o resto conta como acerto. */
+    /** Recomeça o treino do zero (esquece as fichas já vistas hoje). */
+    fun restartPractice() {
+        if (!studyMode.practice) return
+        practiceDone.clear()
+        app.prefs.setPracticeProgress(practiceKey, null)
+        change {
+            it.copy(
+                queue = practiceAll.map { c -> c.id }, cards = practiceAll.associateBy { c -> c.id }, total = practiceAll.size,
+                finished = 0, tally = GRADES.associateWith { 0 }, missed = emptyList(), flipped = false, typed = "",
+                learning = false, ai = ExplainState.Idle, editing = null, doneBefore = 0, resumed = false, unknownCount = 0,
+            )
+        }
+    }
+
+    /**
+     * Resposta no treino: o agendamento não muda. "Errei" (1) volta para o fim da fila; o resto conta como acerto, e a
+     * ficha fica guardada como vista hoje (para continuar de onde parou).
+     */
     private fun practice(id: Long, g: Grade) = change { s ->
         val correct = g != 1
+        if (correct && practiceDone.add(id)) {
+            app.prefs.setPracticeProgress(practiceKey, formatPracticeDone(dayNumber(System.currentTimeMillis()), practiceDone))
+        }
         s.copy(
             queue = practiceStep(s.queue, id, correct),
             finished = s.finished + if (correct) 1 else 0,
@@ -474,8 +527,11 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
     val n = remaining.count { it == CardState.NEW }
     val a = remaining.count { it == CardState.LEARNING }
     val r = remaining.count { it == CardState.REVIEW }
-    val lit = Math.round(ui.finished * 10f / ui.total)
-    val pos = minOf(ui.finished + 1, ui.total)
+    // O contador conta o dia: o que já foi feito antes de entrar nesta sessão entra na conta.
+    val done = ui.doneBefore + ui.finished
+    val all = ui.doneBefore + ui.total
+    val lit = Math.round(done * 10f / all)
+    val pos = minOf(done + 1, all)
     val tag = current.tags.lastOrNull() ?: ""
     val grade = { g: Grade ->
         haptics.performHapticFeedback(HapticFeedbackType.Confirm)
@@ -551,11 +607,17 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
             },
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("${pad(pos, 2)}/${pad(ui.total, 2)}", style = Type.mono(12.sp, 0.1.em))
+                Text("${pad(pos, 2)}/${pad(all, 2)}", style = Type.mono(12.sp, 0.1.em))
                 SegBar(maxOf(1, lit), lcd.ink, lcd.ink.copy(alpha = 0.16f), Modifier.weight(1f))
                 Text("N${pad(n, 2)} A${pad(a, 2)} R${pad(r, 2)}", style = Type.mono(12.sp, 0.1.em))
             }
             if (ui.practice) Label("Treino: as respostas não mudam o agendamento")
+            if (ui.resumed) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Label("Continuando: ${ui.doneBefore} já vistas hoje", modifier = Modifier.weight(1f))
+                    Key("Recomeçar", vm::restartPractice, variant = KeyVariant.OUTLINE, compact = true)
+                }
+            }
 
             // A ficha vira em 3D ao mostrar a resposta. O "key" muda a cada ficha apresentada (inclusive quando a mesma
             // ficha volta), então a próxima nasce já virada para a frente, sem girar de volta mostrando a resposta nova.

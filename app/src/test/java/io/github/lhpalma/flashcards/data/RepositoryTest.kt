@@ -122,7 +122,7 @@ class RepositoryTest {
     }
 
     @Test fun `estudar varios decks intercala as fichas entre eles`() = runBlocking {
-        repo.saveSettings(Settings(newPerDay = 3))
+        repo.saveSettings(Settings(newPerDay = 3, newOrder = io.github.lhpalma.flashcards.core.NewOrder.ADDED))
         val a = repo.importDeck(listOf("A"), cards(3, "a")).deckId
         val b = repo.importDeck(listOf("B"), cards(3, "b")).deckId
         val queue = repo.buildQueue(listOf(a, b), System.currentTimeMillis())
@@ -136,18 +136,18 @@ class RepositoryTest {
             listOf(ParsedCard("a", "1", listOf("verbos")), ParsedCard("b", "2", listOf("verbos")), ParsedCard("c", "3", listOf("nomes"))),
         ).deckId
         val now = System.currentTimeMillis()
-        assertEquals(listOf("a", "b"), repo.buildQueue(listOf(deck), now, "verbos").map { it.front })
+        assertEquals(listOf("a", "b"), repo.buildQueue(listOf(deck), now, "verbos").map { it.front }.sorted())
         assertEquals(listOf("c"), repo.buildQueue(listOf(deck), now, "nomes").map { it.front })
 
         val (a, b, c) = dao.cardsOfDeck(deck).sortedBy { it.id }
         repo.gradeCard(a.id, 1, now)
         repo.gradeCard(c.id, 1, now)
         repo.gradeCard(b.id, 3, now)
-        assertEquals(listOf("a", "c"), repo.missedToday(listOf(deck), now).map { it.front })
+        assertEquals(listOf("a", "c"), repo.missedToday(listOf(deck), now).map { it.front }.sorted())
         assertEquals(listOf("a"), repo.missedToday(listOf(deck), now, "verbos").map { it.front })
 
         // A revisão rápida traz todas, inclusive as que não vencem hoje.
-        assertEquals(listOf("a", "b", "c"), repo.cramCards(listOf(deck)).map { it.front })
+        assertEquals(listOf("a", "b", "c"), repo.cramCards(listOf(deck)).map { it.front }.sorted())
         assertEquals(listOf("c"), repo.cramCards(null, "nomes").map { it.front })
     }
 
@@ -218,13 +218,14 @@ class RepositoryTest {
         repo.saveCard(deck, null, "cat", "gato", emptyList())
         val now = System.currentTimeMillis()
         val first = repo.buildQueue(listOf(deck), now)
-        assertEquals(listOf("dog", "cat"), first.map { it.front }) // a invertida fica para outro dia
+        assertEquals(setOf("dog", "cat"), first.map { it.front }.toSet()) // a invertida fica para outro dia
+        assertEquals(2, first.size)
 
-        repo.gradeCard(first[0].id, 3, now) // estudou a da frente hoje: a irmã continua de fora
+        repo.gradeCard(first.first { it.front == "dog" }.id, 3, now) // estudou a da frente hoje: a irmã continua de fora
         assertEquals(listOf("cat"), repo.buildQueue(listOf(deck), now).map { it.front })
 
         repo.saveSettings(Settings(burySiblings = false))
-        assertEquals(listOf("cão", "cat"), repo.buildQueue(listOf(deck), now).map { it.front })
+        assertEquals(listOf("cat", "cão"), repo.buildQueue(listOf(deck), now).map { it.front }.sorted())
     }
 
     @Test fun `a contagem de novas da tela inicial bate com a fila quando ha irmas`() = runBlocking {
@@ -479,5 +480,50 @@ class RepositoryTest {
 
         repo.saveExplanation(single, "Outra.")
         assertEquals("Outra.", dao.card(single.id)!!.explanation)
+    }
+
+    /* ---------- ordem da fila ---------- */
+
+    @Test fun `fichas novas embaralhadas na ordem do dia ou na ordem do deck`() = runBlocking {
+        val deckId = repo.importDeck(listOf("D"), cards(20)).deckId
+        repo.saveSettings(Settings(newPerDay = 20))
+        val now = 1_000_000_000_000L
+        val byId = dao.cardsOfDeck(deckId).map { it.id }.sorted()
+        val random = repo.buildQueue(listOf(deckId), now).map { it.id }
+        assertEquals(io.github.lhpalma.flashcards.core.dailyShuffle(byId, io.github.lhpalma.flashcards.core.dayNumber(now)) { it }, random)
+        assertTrue(random != byId)
+        assertEquals(random, repo.buildQueue(listOf(deckId), now + 3_600_000).map { it.id }) // mesma ordem no mesmo dia
+
+        repo.saveSettings(Settings(newPerDay = 20, newOrder = io.github.lhpalma.flashcards.core.NewOrder.ADDED))
+        assertEquals(byId, repo.buildQueue(listOf(deckId), now).map { it.id })
+    }
+
+    @Test fun `revisao rapida vem embaralhada e o dia conta as fichas ja respondidas`() = runBlocking {
+        val deckId = repo.importDeck(listOf("D"), cards(15)).deckId
+        val now = System.currentTimeMillis()
+        val byId = dao.cardsOfDeck(deckId).map { it.id }.sorted()
+        val cram = repo.cramCards(listOf(deckId), now = now).map { it.id }
+        assertEquals(byId.toSet(), cram.toSet())
+        assertTrue(cram != byId)
+        repo.gradeCard(byId[0], 3, now)
+        repo.gradeCard(byId[1], 1, now)
+        assertEquals(setOf(byId[0], byId[1]), repo.studiedToday(listOf(deckId), now))
+    }
+
+    @Test fun `embaralhado, a ficha original vem antes da invertida`() = runBlocking {
+        val deck = repo.createDeck("D")
+        for (w in listOf("dog", "cat", "bird", "fish")) repo.saveNote(deck, null, NoteType.BASIC, w, "$w-pt", "", emptyList(), reverse = true)
+        repo.saveSettings(Settings(newPerDay = 20, burySiblings = false))
+        val start = 1_000_000_000_000L
+        val firsts = HashSet<String>()
+        for (d in 0 until 10) {
+            val q = repo.buildQueue(listOf(deck), start + d * DAY_MS)
+            assertEquals(8, q.size)
+            firsts += q.first().front
+            for (w in listOf("dog", "cat", "bird", "fish")) {
+                assertTrue(q.indexOfFirst { it.front == w } < q.indexOfFirst { it.front == "$w-pt" })
+            }
+        }
+        assertTrue(firsts.size > 1) // a ordem muda de um dia para o outro
     }
 }

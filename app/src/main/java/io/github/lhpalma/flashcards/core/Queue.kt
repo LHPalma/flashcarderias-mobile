@@ -1,6 +1,50 @@
 // Montagem da fila de estudo. Lógica pura, sem banco.
 package io.github.lhpalma.flashcards.core
 
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import java.time.Instant
+import java.time.ZoneId
+
+/** Ordem das fichas novas. */
+@Serializable
+enum class NewOrder {
+    /** Embaralhadas (a ordem muda a cada dia). */
+    @SerialName("random") RANDOM,
+
+    /** Na ordem do deck, como foram criadas ou importadas (bom para decks em ordem didática). */
+    @SerialName("added") ADDED,
+}
+
+/** O dia de [t] no fuso do aparelho, contado em dias desde 1970. */
+fun dayNumber(t: Long): Long = Instant.ofEpochMilli(t).atZone(ZoneId.systemDefault()).toLocalDate().toEpochDay()
+
+/**
+ * Embaralha com uma ordem que só muda de um dia para o outro: sair e entrar de novo na sessão, no mesmo dia, mantém
+ * a ordem; no dia seguinte, as mesmas fichas vêm em outra ordem. Não depende da ordem de entrada.
+ */
+fun <T> dailyShuffle(items: List<T>, day: Long, idOf: (T) -> Long): List<T> =
+    items.sortedWith(compareBy<T> { mix(day * GOLDEN + idOf(it)) }.thenBy { idOf(it) })
+
+private const val GOLDEN = -0x61c8864680b583ebL // 0x9E3779B97F4A7C15
+
+/** Mistura de bits do SplitMix64: números vizinhos (ids, dias) viram valores sem relação entre si. */
+private fun mix(x: Long): Long {
+    var z = x
+    z = (z xor (z ushr 30)) * -0x40a7b892e31b1a47L
+    z = (z xor (z ushr 27)) * -0x6b2fb644ecceee15L
+    return z xor (z ushr 31)
+}
+
+/** Progresso de um treino, guardado como "dia:id,id,...". Só vale no mesmo dia; de outro dia, começa do zero. */
+fun parsePracticeDone(raw: String?, today: Long): Set<Long> {
+    val (day, ids) = raw?.split(':', limit = 2)?.takeIf { it.size == 2 } ?: return emptySet()
+    if (day.toLongOrNull() != today) return emptySet()
+    return ids.split(',').mapNotNull { it.toLongOrNull() }.toSet()
+}
+
+fun formatPracticeDone(today: Long, done: Set<Long>): String = "$today:" + done.sorted().joinToString(",")
+
 /**
  * Intercala listas em rodízio: o primeiro de cada uma, depois o segundo de cada uma, e assim por diante.
  * Quando uma lista acaba, as outras seguem. Estudar assuntos misturados ajuda a distinguir conceitos parecidos.

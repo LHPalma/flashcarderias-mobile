@@ -86,7 +86,8 @@ class ScreenshotTest {
     private fun seed(app: FlashcardsApp) = runBlocking {
         val repo = app.repo
         val dao = app.db.dao()
-        repo.saveSettings(Settings(newPerDay = 10, dailyGoal = 30))
+        // Fichas novas na ordem do deck, para as capturas não mudarem de um dia para o outro.
+        repo.saveSettings(Settings(newPerDay = 10, dailyGoal = 30, newOrder = io.github.lhpalma.flashcards.core.NewOrder.ADDED))
         val words = listOf(
             "the bread" to "o pão", "to wonder" to "perguntar-se", "although" to "embora", "the drawer" to "a gaveta",
             "to borrow" to "pegar emprestado", "likewise" to "do mesmo modo", "the fog" to "a neblina", "to rely on" to "contar com",
