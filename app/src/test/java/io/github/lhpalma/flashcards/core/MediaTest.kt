@@ -48,8 +48,8 @@ class MediaTest {
     @Test fun refsLabelsAndStrip() {
         val text = "Veja ![mapa](m.webp) e ![](n.gif).\n\n\n![mapa](m.webp)"
         assertEquals(setOf("m.webp", "n.gif"), imageRefs(text))
-        assertEquals("Veja [imagem: mapa] e [imagem].\n\n\n[imagem: mapa]", labelImages(text))
-        assertEquals("Veja  e .", stripImages(text))
+        assertEquals("Veja [imagem: mapa] e [imagem].\n\n\n[imagem: mapa]", labelMedia(text))
+        assertEquals("Veja  e .", stripMedia(text))
     }
 
     @Test fun markdownCleansTheDescription() {
@@ -77,5 +77,63 @@ class MediaTest {
             renameMediaRefs("""<img src='foto 1.jpg'> e ![x](b.png) e <img src="outra.png">""", names),
         )
         assertEquals(listOf(ParsedCard("Veja![](abc.jpg)", "ok", emptyList())), parseAnki(renameMediaRefs("#html:true\nVeja<img src=\"foto 1.jpg\">\tok", names)).cards)
+    }
+
+    private val dot = "```dot\ngraph { a -- b }\n```"
+
+    @Test fun diagramBlocksSplitTheText() {
+        val text = "Quantos vértices?\n$dot\nE agora ![k4](k.png)"
+        assertEquals(
+            listOf(
+                Block.Text(listOf("Quantos vértices?" to false)),
+                Block.Diagram(DiagramKind.DOT, "graph { a -- b }", marked = false),
+                Block.Text(listOf("E agora " to false)),
+                Block.Image("k.png", "k4", marked = false),
+            ),
+            blocks(listOf(text to false)),
+        )
+        // graphviz é sinônimo de dot; maiúsculas valem; o código pode ter várias linhas e uma imagem no meio não conta.
+        val multi = "```Graphviz\ndigraph {\n  a -> b [label=\"![x](a.png)\"]\n}\n```"
+        assertEquals(listOf(Block.Diagram(DiagramKind.DOT, "digraph {\n  a -> b [label=\"![x](a.png)\"]\n}", false)), blocks(listOf(multi to false)))
+        assertEquals(listOf(Block.Diagram(DiagramKind.SVG, "<svg/>", true)), blocks(listOf("```svg\n<svg/>\n```" to true)))
+    }
+
+    @Test fun unknownOrUnclosedFencesStayText() {
+        for (t in listOf("```python\nprint(1)\n```", "```dot\ngraph {}", "``` dot graph {} ```")) {
+            assertFalse(t, hasDiagram(t))
+            assertEquals(listOf(Block.Text(listOf(t to false))), blocks(listOf(t to false)))
+        }
+    }
+
+    @Test fun diagramsGetLabelsAndAreStripped() {
+        val text = "Veja:\n$dot\n![](a.png)"
+        assertEquals("Veja:\n[diagrama]\n[imagem]", labelMedia(text))
+        assertEquals("Veja:\n$dot\n[imagem]", labelMedia(text, keepDiagrams = true))
+        assertEquals("Veja:", stripMedia(text))
+        assertTrue(hasMedia(text))
+        assertEquals("```dot\na -- b\n```", diagramMarkdown(DiagramKind.DOT, "\na -- b\n\n"))
+    }
+
+    @Test fun diagramsSurviveTheAnkiFile() {
+        val svg = "```svg\n<svg viewBox=\"0 0 10 10\"><circle r=\"4\" cx=\"5\" cy=\"5\"/></svg>\n```"
+        val cards = listOf(ParsedCard("Quantas arestas?\n```dot\ndigraph { a -> b; b -> c }\n```", svg, emptyList()))
+        val txt = toAnki("Grafos", cards)
+        assertTrue(txt, txt.contains("digraph { a -&gt; b; b -&gt; c }<br>```"))
+        assertEquals(cards, parseAnki(txt).cards)
+    }
+
+    @Test fun diagramPageEscapesTheCode() {
+        val html = diagramHtml(DiagramKind.DOT, "graph { a [label=\"</pre><script>x()</script>\"] }", DiagramStyle("rgba(0, 0, 0, 1.0)"))
+        assertFalse(html.contains("<script>x()"))
+        assertTrue(html.contains("&lt;/pre&gt;&lt;script&gt;"))
+        assertTrue(html.contains("<script src=\"viz-global.js\"></script><script src=\"diagram.js\"></script>"))
+        assertTrue(html.contains("data-kind=\"dot\""))
+        assertFalse(diagramHtml(DiagramKind.SVG, "<svg/>", DiagramStyle("red")).contains("viz-global.js"))
+    }
+
+    @Test fun everyTemplateIsADiagram() {
+        for (k in DiagramKind.entries) for ((name, code) in diagramTemplates(k)) {
+            assertEquals(name, listOf(Block.Diagram(k, code, false)), blocks(listOf(diagramMarkdown(k, code) to false)))
+        }
     }
 }

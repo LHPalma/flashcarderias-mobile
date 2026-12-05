@@ -8,6 +8,8 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
@@ -25,7 +27,7 @@ import androidx.core.content.FileProvider
 import io.github.lhpalma.flashcards.core.imageMarkdown
 import io.github.lhpalma.flashcards.data.MediaStore
 import io.github.lhpalma.flashcards.ui.components.CardImage
-import io.github.lhpalma.flashcards.ui.components.Choice
+import io.github.lhpalma.flashcards.ui.components.Chip
 import io.github.lhpalma.flashcards.ui.components.DialogTitle
 import io.github.lhpalma.flashcards.ui.components.FieldLabel
 import io.github.lhpalma.flashcards.ui.components.Hint
@@ -44,6 +46,7 @@ import java.io.File
  * pasta do app e o campo escolhido em [fields] recebe `![descrição](arquivo)`. [onInsert] recebe o índice do campo e
  * esse texto.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ImageDialog(fields: List<String>, onInsert: (field: Int, markdown: String) -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current
@@ -99,8 +102,8 @@ fun ImageDialog(fields: List<String>, onInsert: (field: Int, markdown: String) -
             }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 FieldLabel("Colocar em")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    fields.forEachIndexed { i, label -> Choice(label, field == i, { field = i }, Modifier.weight(1f)) }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    fields.forEachIndexed { i, label -> Chip(label, field == i) { field = i } }
                 }
             }
         }

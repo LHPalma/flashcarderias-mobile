@@ -361,9 +361,15 @@ class ScreenshotTest {
         rule.waitUntil(10_000) { rule.onAllNodesWithContentDescription("grafo completo com 4 vértices").fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText("PRÉVIA").performScrollTo()
         shot("14-image-editor")
-        rule.onNodeWithText("▣ INSERIR IMAGEM").performClick()
+        rule.onNodeWithText("▣ IMAGEM").performClick()
         waitText("ESCOLHER DA GALERIA")
         shot("14b-image-dialog")
+        rule.onAllNodesWithText("CANCELAR").let { it[it.fetchSemanticsNodes().size - 1].performClick() }
+        rule.onNodeWithText("◇ DIAGRAMA").performClick()
+        waitText("INSERIR DIAGRAMA")
+        rule.onNodeWithText("AUTÔMATO").performClick()
+        rule.onNodeWithText("rankdir=LR", substring = true).assertExists()
+        shot("14c-diagram-dialog")
         rule.onAllNodesWithText("CANCELAR").let { it[it.fetchSemanticsNodes().size - 1].performClick() }
         rule.onNodeWithText("CANCELAR").performClick()
         rule.onNodeWithText("ESTUDO PERSONALIZADO").performClick()
