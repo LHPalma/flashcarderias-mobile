@@ -16,12 +16,14 @@ data class DiagramStyle(
 /** Arquivos da página, relativos à pasta assets/diagram do app. */
 fun diagramScripts(kind: DiagramKind): List<String> = when (kind) {
     DiagramKind.DOT -> listOf("viz-global.js", "diagram.js")
+    DiagramKind.MERMAID -> listOf("mermaid.min.js", "diagram.js")
     DiagramKind.SVG -> listOf("diagram.js")
 }
 
 /**
  * HTML que desenha o diagrama. O código entra escapado num `<pre>` escondido, e a página só roda os scripts do app:
- * nada da rede, nada do texto da ficha vira HTML. O Graphviz é WebAssembly, daí o `'wasm-unsafe-eval'`.
+ * nada da rede, nada do texto da ficha vira HTML. O Graphviz é WebAssembly, daí o `'wasm-unsafe-eval'`; o Mermaid
+ * põe estilos no SVG, daí o `'unsafe-inline'` dos estilos.
  */
 fun diagramHtml(kind: DiagramKind, source: String, style: DiagramStyle): String {
     val scripts = diagramScripts(kind).joinToString("") { "<script src=\"$it\"></script>" }
@@ -96,6 +98,53 @@ fun diagramTemplates(kind: DiagramKind): List<Pair<String, String>> = when (kind
               "n = n / 2" -> teste
               teste -> fim [label="não"]
             }
+        """.trimIndent(),
+    )
+    DiagramKind.MERMAID -> listOf(
+        "Fluxo" to """
+            flowchart TD
+              A[Problema] --> B{Tem solução conhecida?}
+              B -->|sim| C[Aplicar]
+              B -->|não| D[Dividir em partes]
+              D --> A
+        """.trimIndent(),
+        "Sequência" to """
+            sequenceDiagram
+              Cliente->>Servidor: SYN
+              Servidor->>Cliente: SYN-ACK
+              Cliente->>Servidor: ACK
+        """.trimIndent(),
+        "Estados" to """
+            stateDiagram-v2
+              [*] --> Pronto
+              Pronto --> Executando: escalonado
+              Executando --> Pronto: interrupção
+              Executando --> Bloqueado: espera E/S
+              Bloqueado --> Pronto: E/S concluída
+              Executando --> [*]
+        """.trimIndent(),
+        "Classes" to """
+            classDiagram
+              Animal <|-- Cachorro
+              Animal <|-- Gato
+              Animal : +String nome
+              Animal : +comer()
+              Cachorro : +latir()
+        """.trimIndent(),
+        "Mapa mental" to """
+            mindmap
+              root((Grafos))
+                Caminhos
+                  Euleriano
+                  Hamiltoniano
+                Árvores
+                Coloração
+        """.trimIndent(),
+        "Pizza" to """
+            pie title Composição do ar
+              "Nitrogênio" : 78
+              "Oxigênio" : 21
+              "Outros" : 1
         """.trimIndent(),
     )
     DiagramKind.SVG -> listOf(

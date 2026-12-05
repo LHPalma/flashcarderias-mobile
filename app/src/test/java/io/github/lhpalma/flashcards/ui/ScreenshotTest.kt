@@ -370,6 +370,9 @@ class ScreenshotTest {
         rule.onNodeWithText("AUTÔMATO").performClick()
         rule.onNodeWithText("rankdir=LR", substring = true).assertExists()
         shot("14c-diagram-dialog")
+        rule.onNodeWithText("MERMAID").performClick()
+        rule.onNodeWithText("SEQUÊNCIA").performClick()
+        rule.onNodeWithText("sequenceDiagram", substring = true).assertExists()
         rule.onAllNodesWithText("CANCELAR").let { it[it.fetchSemanticsNodes().size - 1].performClick() }
         rule.onNodeWithText("CANCELAR").performClick()
         rule.onNodeWithText("ESTUDO PERSONALIZADO").performClick()
