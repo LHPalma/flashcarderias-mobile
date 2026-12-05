@@ -56,8 +56,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Conteúdo da ficha: texto, fórmulas (KaTeX) e imagens (`![texto alternativo](arquivo)`). Sem imagem, é o [MathText];
- * com imagem, cada imagem ocupa a linha dela, entre os trechos de texto. Os parâmetros são os do [MathText].
+ * Conteúdo da ficha: texto, fórmulas (KaTeX), imagens (`![texto alternativo](arquivo)`) e diagramas (blocos
+ * ` ```dot `). Sem imagem nem diagrama, é o [MathText]; com eles, cada um ocupa a linha dele, entre os trechos de
+ * texto. Os parâmetros são os do [MathText]; [imageHeight] é a altura máxima de imagens e diagramas.
  */
 @Composable
 fun RichText(
@@ -76,6 +77,7 @@ fun RichText(
         for (b in bs) when (b) {
             is Block.Text -> MathText(b.parts, style, Modifier, markBg, markFg, maskIsText)
             is Block.Image -> CardImage(b.file, b.alt, if (b.marked) mark else null, imageHeight)
+            is Block.Diagram -> CardDiagram(b.kind, b.source, if (b.marked) mark else null, imageHeight)
         }
     }
 }
@@ -135,23 +137,28 @@ fun CardImage(file: String, alt: String, border: Color?, maxHeight: Dp = 240.dp)
                         .clip(shape)
                         .then(if (border != null) Modifier.border(3.dp, border, shape).padding(3.dp) else Modifier),
                 )
-                Box(
-                    Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(6.dp)
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color.Black.copy(alpha = 0.55f))
-                        .clickable(role = Role.Button, onClickLabel = "Ampliar imagem") { zoom = true }
-                        .semantics { contentDescription = "Ampliar imagem" },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("⤢", style = Type.mono(20.sp), color = Color.White)
-                }
+                ZoomButton("Ampliar imagem", Modifier.align(Alignment.BottomEnd)) { zoom = true }
             }
         }
     }
     if (zoom) ImageViewer(file, alt) { zoom = false }
+}
+
+/** Botão de lupa no canto da imagem ou do diagrama: abre em tela cheia. */
+@Composable
+internal fun ZoomButton(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        modifier
+            .padding(6.dp)
+            .size(40.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color.Black.copy(alpha = 0.55f))
+            .clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text("⤢", style = Type.mono(20.sp), color = Color.White)
+    }
 }
 
 /** Imagem em tela cheia: pinça para ampliar, arrastar para mover, toque duplo para voltar ao tamanho inicial. */

@@ -5,7 +5,8 @@ import io.github.lhpalma.flashcards.writeDeck
 import io.github.lhpalma.flashcards.readDeckText
 import io.github.lhpalma.flashcards.ui.components.RichText
 import io.github.lhpalma.flashcards.core.hasImage
-import io.github.lhpalma.flashcards.core.labelImages
+import io.github.lhpalma.flashcards.core.hasMedia
+import io.github.lhpalma.flashcards.core.labelMedia
 import android.app.DatePickerDialog
 import android.net.Uri
 import androidx.compose.ui.platform.LocalContext
@@ -468,8 +469,8 @@ private fun CardRow(n: Int, c: Card, note: Note?, now: Long, fsrs: Boolean, unkn
             style = Type.mono(11.sp, 0.14.em),
             color = lcd.muted,
         )
-        Text(labelImages(c.front), style = Type.lcd(24.sp))
-        Text("> ${labelImages(c.back)}", style = Type.mono(14.sp), maxLines = 3, overflow = TextOverflow.Ellipsis)
+        Text(labelMedia(c.front), style = Type.lcd(24.sp))
+        Text("> ${labelMedia(c.back)}", style = Type.mono(14.sp), maxLines = 3, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -499,6 +500,7 @@ private fun NoteEditor(card: Card?, note: Note?, noteCards: Int, onSave: (NoteDr
     var tags by remember { mutableStateOf((note?.tags ?: card?.tags)?.joinToString(" ") ?: "") }
     var confirm by remember { mutableStateOf(false) }
     var addImage by remember { mutableStateOf(false) }
+    var addDiagram by remember { mutableStateOf(false) }
     val holes = remember(clozeText.text) { clozeNumbers(normalizeCloze(clozeText.text)).size }
     val valid = when (type) {
         NoteType.BASIC -> front.isNotBlank() && back.isNotBlank()
@@ -560,7 +562,10 @@ private fun NoteEditor(card: Card?, note: Note?, noteCards: Int, onSave: (NoteDr
             LcdField("Explicação / por quê (opcional)", explanation, { explanation = it }, singleLine = false, minLines = 2, style = Type.mono(16.sp))
             Hint("Raciocínio, fonte ou exemplo. Aparece depois da resposta.")
         }
-        Key("▣ Inserir imagem", { addImage = true }, Modifier.fillMaxWidth(), KeyVariant.OUTLINE)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Key("▣ Imagem", { addImage = true }, Modifier.weight(1f), KeyVariant.OUTLINE)
+            Key("◇ Diagrama", { addDiagram = true }, Modifier.weight(1f), KeyVariant.OUTLINE)
+        }
         Preview(
             if (type == NoteType.CLOZE) listOf(clozeRender(normalizeCloze(clozeText.text), 0, reveal = true), listOf(back to false))
             else listOf(listOf(front to false), listOf(back to false)),
@@ -576,27 +581,24 @@ private fun NoteEditor(card: Card?, note: Note?, noteCards: Int, onSave: (NoteDr
             Key("Salvar ▮", save, Modifier.weight(1f), enabled = valid)
         }
     }
-    if (addImage) {
-        ImageDialog(
-            if (type == NoteType.CLOZE) listOf("Texto", "Extra", "Explicação") else listOf("Frente", "Verso", "Explicação"),
-            onInsert = { field, md ->
-                when {
-                    field == 2 -> explanation = appendBlock(explanation, md)
-                    field == 1 -> back = appendBlock(back, md)
-                    type == NoteType.CLOZE -> {
-                        // No texto das lacunas, a imagem entra onde está o cursor (pode ficar dentro de uma lacuna).
-                        val t = clozeText.text
-                        val at = clozeText.selection.max.coerceIn(0, t.length)
-                        val before = t.substring(0, at).let { if (it.isEmpty() || it.endsWith("\n")) it else it + "\n" }
-                        val after = t.substring(at).let { if (it.isEmpty() || it.startsWith("\n")) it else "\n" + it }
-                        clozeText = TextFieldValue(before + md + after, TextRange(before.length + md.length))
-                    }
-                    else -> front = appendBlock(front, md)
-                }
-            },
-            onClose = { addImage = false },
-        )
+    val fields = if (type == NoteType.CLOZE) listOf("Texto", "Extra", "Explicação") else listOf("Frente", "Verso", "Explicação")
+    fun insert(field: Int, md: String) {
+        when {
+            field == 2 -> explanation = appendBlock(explanation, md)
+            field == 1 -> back = appendBlock(back, md)
+            type == NoteType.CLOZE -> {
+                // No texto das lacunas, a imagem ou o diagrama entra onde está o cursor (pode ficar dentro de uma lacuna).
+                val t = clozeText.text
+                val at = clozeText.selection.max.coerceIn(0, t.length)
+                val before = t.substring(0, at).let { if (it.isEmpty() || it.endsWith("\n")) it else it + "\n" }
+                val after = t.substring(at).let { if (it.isEmpty() || it.startsWith("\n")) it else "\n" + it }
+                clozeText = TextFieldValue(before + md + after, TextRange(before.length + md.length))
+            }
+            else -> front = appendBlock(front, md)
+        }
     }
+    if (addImage) ImageDialog(fields, onInsert = ::insert, onClose = { addImage = false })
+    if (addDiagram) DiagramDialog(fields, onInsert = ::insert, onClose = { addDiagram = false })
     if (confirm) {
         ConfirmDialog(
             if (note != null) "Excluir nota" else "Excluir ficha",
@@ -734,7 +736,7 @@ private fun DeckMenu(
 private fun Preview(fields: List<List<Pair<String, Boolean>>>, explanation: String) {
     val all = fields + listOf(listOf(explanation to false))
     val shown = all.filter { f -> f.joinToString("") { it.first }.isNotBlank() }
-    if (shown.none { f -> f.joinToString("") { it.first }.let { hasMath(it) || hasImage(it) } }) return
+    if (shown.none { f -> f.joinToString("") { it.first }.let { hasMath(it) || hasMedia(it) } }) return
     val lcd = LocalLcd.current
     Column(
         Modifier

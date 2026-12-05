@@ -1,8 +1,8 @@
 package io.github.lhpalma.flashcards.ui.screens
 
 import io.github.lhpalma.flashcards.ui.components.RichText
-import io.github.lhpalma.flashcards.core.stripImages
-import io.github.lhpalma.flashcards.core.labelImages
+import io.github.lhpalma.flashcards.core.stripMedia
+import io.github.lhpalma.flashcards.core.labelMedia
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -299,7 +299,7 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
         if (s.ai == ExplainState.Busy) return
         ui.update { it.copy(ai = ExplainState.Busy) }
         viewModelScope.launch {
-            val out = app.explainer.explain(key, labelImages(card.front), labelImages(card.back), s.deckNames[card.deckId], card.tags)
+            val out = app.explainer.explain(key, labelMedia(card.front, keepDiagrams = true), labelMedia(card.back, keepDiagrams = true), s.deckNames[card.deckId], card.tags)
             val state = when (out) {
                 is Explainer.Outcome.Text -> ExplainState.Done(out.text)
                 is Explainer.Outcome.Failed -> ExplainState.Failed(out.message)
@@ -500,7 +500,7 @@ private fun SessionDone(ui: StudyUi, leave: @Composable androidx.compose.foundat
             if (ui.missed.isNotEmpty()) {
                 Label("Fichas que você errou (${ui.missed.size})", onPanel = true)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for (id in ui.missed) Text("• ${labelImages(ui.cards[id]?.front ?: "")}", style = Type.mono(14.sp))
+                    for (id in ui.missed) Text("• ${labelMedia(ui.cards[id]?.front ?: "")}", style = Type.mono(14.sp))
                 }
             }
         }
@@ -517,7 +517,7 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
     val note = current.noteId?.let { ui.notes[it] }
     val cloze = note?.takeIf { it.type == NoteType.CLOZE }
     // No cloze, a resposta a digitar é só o trecho escondido.
-    val expected = stripImages(cloze?.let { clozeAnswer(it.front, current.ord) } ?: current.back)
+    val expected = stripMedia(cloze?.let { clozeAnswer(it.front, current.ord) } ?: current.back)
     val check = remember(current.id, ui.flipped, ui.typing) { if (ui.typing && ui.flipped) compareAnswer(ui.typed, expected) else null }
     val kind = when {
         cloze != null -> "Lacuna ${current.ord}"
@@ -668,7 +668,7 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
                                 FaceHeader(listOfNotNull(if (ui.learning) "Aprender" else "Verso", kind).joinToString(" · "), tag, lcd.panel)
                                 Column {
                                     if (cloze == null) {
-                                        MathText(listOf("> ${labelImages(current.front)}" to false), Type.mono(13.sp, 0.06.em), Modifier.padding(bottom = 12.dp))
+                                        MathText(listOf("> ${labelMedia(current.front)}" to false), Type.mono(13.sp, 0.06.em), Modifier.padding(bottom = 12.dp))
                                     }
                                     if (check != null && !ui.learning) TypedCheck(check, ui.typed.isBlank())
                                     if (cloze != null) {

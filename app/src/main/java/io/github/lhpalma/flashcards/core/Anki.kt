@@ -109,7 +109,7 @@ fun parseAnki(text: String): ParsedDeck {
  * (o cabeçalho `#tags column:4` avisa o Anki e o app web, que continuam lendo as tags certas).
  */
 fun toAnki(deckName: String, cards: List<ParsedCard>): String {
-    fun cell(s: String) = imagesToImgTags(s).replace("\t", " ").replace(Regex("\r?\n"), "<br>")
+    fun cell(s: String) = imagesToImgTags(escapeDiagrams(s)).replace("\t", " ").replace(Regex("\r?\n"), "<br>")
     val withExplanation = cards.any { it.explanation.isNotBlank() }
     val head = listOf("#separator:tab", "#html:true", "#deck:$deckName", "#tags column:${if (withExplanation) 4 else 3}")
     val rows = cards.map {

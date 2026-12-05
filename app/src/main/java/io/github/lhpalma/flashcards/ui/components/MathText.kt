@@ -75,7 +75,7 @@ fun MathText(
     // Altura medida pela página depois de desenhar; até lá, a vista fica invisível com uma altura provisória.
     var height by remember(html) { mutableStateOf<Int?>(null) }
     AndroidView(
-        factory = { MathView(it) },
+        factory = { LcdWebView(it, KATEX_BASE_URL) },
         update = { v ->
             v.onHeight = { height = it }
             v.show(html)
@@ -91,14 +91,17 @@ fun MathText(
 
 private fun Color.takeOrElse(other: Color) = if (this == Color.Unspecified) other else this
 
-private fun Color.css() = "rgba(${(red * 255).toInt()}, ${(green * 255).toInt()}, ${(blue * 255).toInt()}, $alpha)"
+internal fun Color.css() = "rgba(${(red * 255).toInt()}, ${(green * 255).toInt()}, ${(blue * 255).toInt()}, $alpha)"
+
+private const val KATEX_BASE_URL = "file:///android_asset/katex/"
 
 /**
- * WebView só para mostrar: não recebe toques (o toque passa para a ficha, que vira, e o arrastar rola a tela), não
- * navega, não carrega nada da rede nem de arquivos fora dos recursos do app.
+ * WebView só para mostrar: não navega e não carrega nada da rede nem de arquivos fora dos recursos do app ([baseUrl]
+ * é uma pasta de assets). Sem [interactive], também não recebe toques: o toque passa para a ficha, que vira, e o
+ * arrastar rola a tela. Com [interactive] (tela cheia), aceita pinça para ampliar e arrastar.
  */
 @SuppressLint("SetJavaScriptEnabled", "ViewConstructor")
-private class MathView(context: Context) : WebView(context) {
+internal class LcdWebView(context: Context, private val baseUrl: String, private val interactive: Boolean = false) : WebView(context) {
     var onHeight: (Int) -> Unit = {}
     private var shown: String? = null
 
@@ -115,6 +118,11 @@ private class MathView(context: Context) : WebView(context) {
         settings.allowContentAccess = false
         settings.blockNetworkLoads = true
         settings.textZoom = 100 // o tamanho já vem com a escala de fonte do sistema
+        if (interactive) {
+            settings.setSupportZoom(true)
+            settings.builtInZoomControls = true
+            settings.displayZoomControls = false
+        }
         addJavascriptInterface(Bridge(), "Lcd")
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
@@ -124,7 +132,7 @@ private class MathView(context: Context) : WebView(context) {
     fun show(html: String) {
         if (html == shown) return
         shown = html
-        loadDataWithBaseURL(BASE_URL, html, "text/html", "utf-8", null)
+        loadDataWithBaseURL(baseUrl, html, "text/html", "utf-8", null)
     }
 
     private inner class Bridge {
@@ -135,11 +143,7 @@ private class MathView(context: Context) : WebView(context) {
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    override fun onTouchEvent(event: MotionEvent) = false
+    override fun onTouchEvent(event: MotionEvent) = interactive && super.onTouchEvent(event)
 
-    override fun dispatchTouchEvent(event: MotionEvent) = false
-
-    companion object {
-        const val BASE_URL = "file:///android_asset/katex/"
-    }
+    override fun dispatchTouchEvent(event: MotionEvent) = interactive && super.dispatchTouchEvent(event)
 }
