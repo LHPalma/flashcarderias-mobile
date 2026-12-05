@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
+import io.github.lhpalma.flashcards.core.Crop
 import io.github.lhpalma.flashcards.core.isMediaName
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -38,6 +39,25 @@ class MediaStore(val dir: File) {
         val png = bitmap.hasAlpha() || bounds.outMimeType == "image/png" || bounds.outMimeType == "image/gif"
         val out = ByteArrayOutputStream()
         bitmap.compress(if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, if (png) 100 else JPEG_QUALITY, out)
+        return put(out.toByteArray(), if (png) "png" else "jpg")
+    }
+
+    /**
+     * Guarda uma cópia da imagem [name] girada [quarterTurns] vezes 90° no sentido horário e recortada em [crop] (que
+     * já é na imagem girada). Devolve o nome da cópia; a original fica, e some na limpeza se nenhuma ficha a usar.
+     * Mantém o formato (PNG continua PNG). Nulo se a imagem não existir.
+     */
+    fun edit(name: String, quarterTurns: Int, crop: Crop): String? {
+        val f = file(name) ?: return null
+        val original = BitmapFactory.decodeFile(f.path) ?: return null
+        val turns = Math.floorMod(quarterTurns, 4)
+        val turned = if (turns == 0) original else
+            Bitmap.createBitmap(original, 0, 0, original.width, original.height, Matrix().apply { postRotate(90f * turns) }, true)
+        val (x, y, w, h) = crop.pixels(turned.width, turned.height).toList()
+        val cut = if (crop.isFull) turned else Bitmap.createBitmap(turned, x, y, w, h)
+        val png = name.endsWith(".png", ignoreCase = true) || name.endsWith(".gif", ignoreCase = true) || cut.hasAlpha()
+        val out = ByteArrayOutputStream()
+        cut.compress(if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, if (png) 100 else JPEG_QUALITY, out)
         return put(out.toByteArray(), if (png) "png" else "jpg")
     }
 

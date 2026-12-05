@@ -148,4 +148,23 @@ class MediaStoreTest {
         assertNotNull(store.file(name))
         assertEquals(1, store.all().size)
     }
+
+    @Test fun editRotatesAndCropsACopy() {
+        // 400×200: metade esquerda vermelha, direita azul.
+        val b = Bitmap.createBitmap(400, 200, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        for (x in 200 until 400) for (y in 0 until 200) b.setPixel(x, y, Color.BLUE)
+        val name = store.add(ByteArrayOutputStream().also { b.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray())!!
+        // Girar 90° no horário: fica 200×400, com o azul embaixo. Recortar a metade de baixo: 200×200 azul.
+        val edited = store.edit(name, 1, io.github.lhpalma.flashcards.core.Crop(0f, 0.5f, 1f, 1f))!!
+        assertTrue(edited, edited.endsWith(".png"))
+        assertTrue(store.file(name) != null) // a original fica
+        val out = BitmapFactory.decodeFile(store.file(edited)!!.path)
+        assertEquals(200, out.width)
+        assertEquals(200, out.height)
+        assertEquals(Color.BLUE, out.getPixel(100, 100))
+        assertNull(store.edit("nao-existe.png", 0, io.github.lhpalma.flashcards.core.Crop()))
+        // Foto continua JPEG.
+        val photo = store.add(image(300, 300, Bitmap.CompressFormat.JPEG))!!
+        assertTrue(store.edit(photo, 3, io.github.lhpalma.flashcards.core.Crop(0f, 0f, 0.5f, 0.5f))!!.endsWith(".jpg"))
+    }
 }
