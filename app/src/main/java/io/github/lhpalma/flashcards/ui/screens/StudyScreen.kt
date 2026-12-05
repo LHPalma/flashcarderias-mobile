@@ -1,5 +1,6 @@
 package io.github.lhpalma.flashcards.ui.screens
 
+import io.github.lhpalma.flashcards.ui.components.OcclusionImage
 import io.github.lhpalma.flashcards.ui.components.RichText
 import io.github.lhpalma.flashcards.core.stripMedia
 import io.github.lhpalma.flashcards.core.labelMedia
@@ -75,6 +76,7 @@ import io.github.lhpalma.flashcards.core.Next
 import io.github.lhpalma.flashcards.core.SchedulerConfig
 import io.github.lhpalma.flashcards.core.answerDuration
 import io.github.lhpalma.flashcards.core.NoteType
+import io.github.lhpalma.flashcards.core.Occlusion
 import io.github.lhpalma.flashcards.core.clozeAnswer
 import io.github.lhpalma.flashcards.core.clozeRender
 import io.github.lhpalma.flashcards.core.compareAnswer
@@ -516,11 +518,21 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
     LaunchedEffect(ui.flipped) { if (!ui.typing || ui.flipped) runCatching { focus.requestFocus() } }
     val note = current.noteId?.let { ui.notes[it] }
     val cloze = note?.takeIf { it.type == NoteType.CLOZE }
-    // No cloze, a resposta a digitar é só o trecho escondido.
-    val expected = stripMedia(cloze?.let { clozeAnswer(it.front, current.ord) } ?: current.back)
+    val occ = note?.takeIf { it.type == NoteType.OCCLUSION }
+    val occlusion = remember(occ) { occ?.let { Occlusion.parse(it.masks) } }
+    val occImage = remember(occ) { occ?.let { firstImage(it.front) } }
+    // No cloze, a resposta a digitar é só o trecho escondido; na oclusão, o rótulo da região.
+    val expected = stripMedia(
+        when {
+            cloze != null -> clozeAnswer(cloze.front, current.ord)
+            occlusion != null -> occlusion.answer(current.ord)
+            else -> current.back
+        },
+    )
     val check = remember(current.id, ui.flipped, ui.typing) { if (ui.typing && ui.flipped) compareAnswer(ui.typed, expected) else null }
     val kind = when {
         cloze != null -> "Lacuna ${current.ord}"
+        occ != null -> "Oclusão ${current.ord}"
         note != null && current.ord == 1 -> "Invertida"
         else -> null
     }
@@ -650,6 +662,10 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
                                 FaceHeader(listOfNotNull("Frente", kind).joinToString(" · "), tag, lcd.pm)
                                 if (cloze != null) {
                                     ClozeText(clozeRender(cloze.front, current.ord, reveal = false), lcd.pt, lcd.panel, hidden = true)
+                                } else if (occlusion != null && occImage != null) {
+                                    Column(Modifier.padding(vertical = 14.dp)) {
+                                        OcclusionImage(occImage.file, occImage.alt, occlusion, current.ord, reveal = false)
+                                    }
                                 } else {
                                     CardText(current.front, 38.sp)
                                 }
@@ -667,13 +683,19 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
                             CompositionLocalProvider(LocalContentColor provides lcd.panel) {
                                 FaceHeader(listOfNotNull(if (ui.learning) "Aprender" else "Verso", kind).joinToString(" · "), tag, lcd.panel)
                                 Column {
-                                    if (cloze == null) {
+                                    if (cloze == null && occ == null) {
                                         MathText(listOf("> ${labelMedia(current.front)}" to false), Type.mono(13.sp, 0.06.em), Modifier.padding(bottom = 12.dp))
                                     }
                                     if (check != null && !ui.learning) TypedCheck(check, ui.typed.isBlank())
                                     if (cloze != null) {
                                         ClozeText(clozeRender(cloze.front, current.ord, reveal = true), lcd.panel, lcd.back, hidden = false)
                                         if (cloze.back.isNotBlank()) RichText(listOf(cloze.back to false), Type.mono(15.sp), Modifier.padding(bottom = 12.dp))
+                                    } else if (occlusion != null && occImage != null) {
+                                        Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            OcclusionImage(occImage.file, occImage.alt, occlusion, current.ord, reveal = true)
+                                            occlusion.answer(current.ord).takeIf { it.isNotEmpty() }?.let { CardText(it, 28.sp) }
+                                            occ?.back?.takeIf { it.isNotBlank() }?.let { RichText(listOf(it to false), Type.mono(15.sp)) }
+                                        }
                                     } else {
                                         CardText(current.back, 28.sp)
                                     }

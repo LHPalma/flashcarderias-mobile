@@ -11,9 +11,15 @@ enum class NoteType {
 
     /** Texto com lacunas: cada lacuna vira uma ficha. */
     @SerialName("cloze") CLOZE,
+
+    /** Imagem com regiões escondidas ([Occlusion]): cada grupo de regiões vira uma ficha. */
+    @SerialName("occlusion") OCCLUSION,
 }
 
-/** Uma face gerada pela nota: [ord] identifica a ficha dentro da nota (0 e 1 no básico; o número da lacuna no cloze). */
+/**
+ * Uma face gerada pela nota: [ord] identifica a ficha dentro da nota (0 e 1 no básico; o número da lacuna no cloze; o
+ * número do grupo de regiões na oclusão).
+ */
 data class NoteFace(val ord: Int, val front: String, val back: String)
 
 sealed interface ClozePart {
@@ -84,9 +90,11 @@ fun clozeAnswer(text: String, n: Int): String =
 
 /**
  * As fichas que a nota gera, com frente e verso já prontos em texto simples (é o que o app web e o Anki leem).
- * No cloze, o verso traz a resposta entre colchetes e, se houver, o texto extra da nota.
+ * No cloze, o verso traz a resposta entre colchetes e, se houver, o texto extra da nota. Na oclusão, [masks] são as
+ * regiões ([Occlusion]).
  */
-fun noteFaces(type: NoteType, front: String, back: String, reverse: Boolean): List<NoteFace> = when (type) {
+fun noteFaces(type: NoteType, front: String, back: String, reverse: Boolean, masks: String = ""): List<NoteFace> = when (type) {
+    NoteType.OCCLUSION -> occlusionFaces(front, back, Occlusion.parse(masks))
     NoteType.BASIC -> listOfNotNull(NoteFace(0, front, back), if (reverse) NoteFace(1, back, front) else null)
     NoteType.CLOZE -> clozeNumbers(front).map { n ->
         val answerShown = parseCloze(front).joinToString("") { p ->

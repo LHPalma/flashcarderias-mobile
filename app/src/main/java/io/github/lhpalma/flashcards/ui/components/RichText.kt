@@ -1,5 +1,6 @@
 package io.github.lhpalma.flashcards.ui.components
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,6 +34,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -86,7 +88,7 @@ fun RichText(
 fun RichText(text: String, style: TextStyle, modifier: Modifier = Modifier, imageHeight: Dp = 240.dp) =
     RichText(listOf(text to false), style, modifier, imageHeight = imageHeight)
 
-private sealed interface Loaded {
+internal sealed interface Loaded {
     data object Loading : Loaded
     data object Missing : Loaded
     data class Ready(val bitmap: ImageBitmap) : Loaded
@@ -94,7 +96,7 @@ private sealed interface Loaded {
 
 /** Lê a imagem da pasta do app fora da linha principal, reduzida para [side] px no lado maior. */
 @Composable
-private fun loadImage(file: String, side: Int): Loaded {
+internal fun loadImage(file: String, side: Int): Loaded {
     val context = LocalContext.current
     val loaded by produceState<Loaded>(Loaded.Loading, file, side) {
         value = withContext(Dispatchers.IO) {
@@ -141,7 +143,7 @@ fun CardImage(file: String, alt: String, border: Color?, maxHeight: Dp = 240.dp)
             }
         }
     }
-    if (zoom) ImageViewer(file, alt) { zoom = false }
+    if (zoom) ImageViewer(file, alt, onClose = { zoom = false })
 }
 
 /** Botão de lupa no canto da imagem ou do diagrama: abre em tela cheia. */
@@ -161,37 +163,45 @@ internal fun ZoomButton(label: String, modifier: Modifier = Modifier, onClick: (
     }
 }
 
-/** Imagem em tela cheia: pinça para ampliar, arrastar para mover, toque duplo para voltar ao tamanho inicial. */
+/**
+ * Imagem em tela cheia: pinça para ampliar, arrastar para mover, toque duplo para voltar ao tamanho inicial.
+ * [overlay] desenha por cima da imagem, no tamanho dela (as regiões da oclusão, por exemplo).
+ */
 @Composable
-fun ImageViewer(file: String, alt: String, onClose: () -> Unit) {
+fun ImageViewer(file: String, alt: String, overlay: (DrawScope.() -> Unit)? = null, onClose: () -> Unit) {
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         var scale by remember { mutableFloatStateOf(1f) }
         var offset by remember { mutableStateOf(Offset.Zero) }
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        scale = (scale * zoom).coerceIn(1f, 6f)
+                        offset = if (scale == 1f) Offset.Zero else offset + pan
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectTapGestures(onDoubleTap = { scale = 1f; offset = Offset.Zero })
+                },
+        ) {
             val img = loadImage(file, MediaStore.MAX_SIDE)
             if (img is Loaded.Ready) {
-                Image(
-                    img.bitmap,
-                    contentDescription = alt.ifEmpty { "Imagem" },
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(Unit) {
-                            detectTransformGestures { _, pan, zoom, _ ->
-                                scale = (scale * zoom).coerceIn(1f, 6f)
-                                offset = if (scale == 1f) Offset.Zero else offset + pan
-                            }
-                        }
-                        .pointerInput(Unit) {
-                            detectTapGestures(onDoubleTap = { scale = 1f; offset = Offset.Zero })
-                        }
+                Box(
+                    Modifier
+                        .align(Alignment.Center)
+                        .aspectRatio(img.bitmap.width.toFloat() / img.bitmap.height.coerceAtLeast(1))
                         .graphicsLayer {
                             scaleX = scale
                             scaleY = scale
                             translationX = offset.x
                             translationY = offset.y
                         },
-                )
+                ) {
+                    Image(img.bitmap, contentDescription = alt.ifEmpty { "Imagem" }, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                    if (overlay != null) Canvas(Modifier.fillMaxSize(), onDraw = overlay)
+                }
             }
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0.6f)).padding(16.dp),
