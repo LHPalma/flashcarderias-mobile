@@ -268,6 +268,9 @@ class ScreenshotTest {
         // Com fórmula, o editor mostra a prévia (a WebView do KaTeX; no Robolectric ela não desenha, só entra na tela).
         rule.onNodeWithText("PRÉVIA").assertExists()
         shot("06b-cloze-editor")
+        rule.onNodeWithText("OCLUSÃO").performClick()
+        rule.onNodeWithText("▣ ESCOLHER IMAGEM").assertExists()
+        shot("06c-occlusion-editor")
         rule.onNodeWithText("CANCELAR").performClick()
         rule.onNodeWithContentDescription("Voltar").performClick()
 

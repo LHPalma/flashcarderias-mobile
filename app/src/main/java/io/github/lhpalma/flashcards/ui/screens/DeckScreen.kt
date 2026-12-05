@@ -68,6 +68,7 @@ import io.github.lhpalma.flashcards.core.daysUntil
 import io.github.lhpalma.flashcards.core.startOfDay
 import io.github.lhpalma.flashcards.core.weekdayIndex
 import io.github.lhpalma.flashcards.core.NoteType
+import io.github.lhpalma.flashcards.core.Occlusion
 import io.github.lhpalma.flashcards.core.clozeNumbers
 import io.github.lhpalma.flashcards.core.normalizeCloze
 import io.github.lhpalma.flashcards.core.clozeRender
@@ -148,13 +149,14 @@ class DeckViewModel(private val app: FlashcardsApp, private val deckId: Long) : 
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DeckUi())
 
     /**
-     * Salva o que veio do editor. Nota existente: edita a nota (e as fichas dela). Lacunas ou "invertida" numa ficha
+     * Salva o que veio do editor. Nota existente: edita a nota (e as fichas dela). Lacunas, oclusão ou "invertida" numa ficha
      * nova ou avulsa: cria a nota (a ficha avulsa vira a primeira ficha dela). O resto é uma ficha avulsa comum.
      */
     fun save(card: Card?, note: Note?, d: NoteDraft) = viewModelScope.launch {
         when {
-            note != null -> repo.saveNote(deckId, note, note.type, d.front, d.back, d.explanation, d.tags, d.reverse)
-            d.type == NoteType.CLOZE || d.reverse -> repo.saveNote(deckId, null, d.type, d.front, d.back, d.explanation, d.tags, d.reverse, fromCard = card)
+            note != null -> repo.saveNote(deckId, note, note.type, d.front, d.back, d.explanation, d.tags, d.reverse, masks = d.masks)
+            d.type != NoteType.BASIC || d.reverse ->
+                repo.saveNote(deckId, null, d.type, d.front, d.back, d.explanation, d.tags, d.reverse, fromCard = card, masks = d.masks)
             else -> repo.saveCard(deckId, card, d.front, d.back, d.tags, d.explanation)
         }
     }
@@ -457,6 +459,7 @@ private fun CardRow(n: Int, c: Card, note: Note?, now: Long, fsrs: Boolean, unkn
                 append("#${pad(n, 3)} · ${stateLabel(c, now)}")
                 when {
                     note?.type == NoteType.CLOZE -> append(" · LACUNA ${c.ord}")
+                    note?.type == NoteType.OCCLUSION -> append(" · OCLUSÃO ${c.ord}")
                     note != null && c.ord == 1 -> append(" · INVERTIDA")
                 }
                 if (fsrs) recallChance(c.srs, now)?.let { append(" · LEMBRA ${Math.round(it * 100)}%") }
@@ -482,11 +485,14 @@ data class NoteDraft(
     val explanation: String,
     val tags: List<String>,
     val reverse: Boolean,
+    /** Regiões da oclusão de imagem ([Occlusion] em JSON); vazio nos outros tipos. */
+    val masks: String = "",
 )
 
 /**
  * Editor de fichas e notas. Uma ficha nova pode ser "frente e verso" (com a opção de criar também a invertida) ou
- * "lacunas" (cada trecho escondido vira uma ficha). Ao editar uma ficha que veio de uma nota, edita a nota inteira.
+ * "lacunas" (cada trecho escondido vira uma ficha) ou "oclusão" (regiões escondidas numa imagem, cada grupo vira uma
+ * ficha). Ao editar uma ficha que veio de uma nota, edita a nota inteira.
  * [noteCards]: quantas fichas a nota tem hoje (para o aviso de exclusão).
  */
 @Composable
@@ -494,6 +500,9 @@ private fun NoteEditor(card: Card?, note: Note?, noteCards: Int, onSave: (NoteDr
     var type by remember { mutableStateOf(note?.type ?: NoteType.BASIC) }
     var front by remember { mutableStateOf(note?.takeIf { it.type == NoteType.BASIC }?.front ?: card?.front ?: "") }
     var clozeText by remember { mutableStateOf(TextFieldValue(note?.takeIf { it.type == NoteType.CLOZE }?.front ?: "")) }
+    var occImage by remember { mutableStateOf(note?.takeIf { it.type == NoteType.OCCLUSION }?.front ?: "") }
+    var occlusion by remember { mutableStateOf(Occlusion.parse(note?.masks ?: "")) }
+    var pickOccImage by remember { mutableStateOf(false) }
     var back by remember { mutableStateOf(note?.back ?: card?.back ?: "") }
     var reverse by remember { mutableStateOf(note?.reverse ?: false) }
     var explanation by remember { mutableStateOf(note?.explanation ?: card?.explanation ?: "") }
@@ -505,17 +514,23 @@ private fun NoteEditor(card: Card?, note: Note?, noteCards: Int, onSave: (NoteDr
     val valid = when (type) {
         NoteType.BASIC -> front.isNotBlank() && back.isNotBlank()
         NoteType.CLOZE -> holes > 0
+        NoteType.OCCLUSION -> firstImage(occImage) != null && occlusion.masks.isNotEmpty()
     }
     val save = {
         if (valid) {
             onSave(
                 NoteDraft(
                     type = type,
-                    front = (if (type == NoteType.CLOZE) clozeText.text else front).trim(),
+                    front = when (type) {
+                        NoteType.CLOZE -> clozeText.text
+                        NoteType.OCCLUSION -> occImage
+                        NoteType.BASIC -> front
+                    }.trim(),
                     back = back.trim(),
                     explanation = explanation.trim(),
                     tags = tags.trim().split(Regex("\\s+")).filter { it.isNotEmpty() },
                     reverse = reverse,
+                    masks = if (type == NoteType.OCCLUSION) occlusion.toJson() else "",
                 ),
             )
             onClose()
@@ -525,6 +540,7 @@ private fun NoteEditor(card: Card?, note: Note?, noteCards: Int, onSave: (NoteDr
         DialogTitle(
             when {
                 note?.type == NoteType.CLOZE -> "Editar lacunas"
+                note?.type == NoteType.OCCLUSION -> "Editar oclusão"
                 card != null -> "Editar ficha"
                 else -> "Nova ficha"
             },
@@ -534,6 +550,7 @@ private fun NoteEditor(card: Card?, note: Note?, noteCards: Int, onSave: (NoteDr
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Choice("Frente e verso", type == NoteType.BASIC, { type = NoteType.BASIC }, Modifier.weight(1f))
                 Choice("Lacunas", type == NoteType.CLOZE, { type = NoteType.CLOZE }, Modifier.weight(1f))
+                Choice("Oclusão", type == NoteType.OCCLUSION, { type = NoteType.OCCLUSION }, Modifier.weight(1f))
             }
         }
         if (type == NoteType.BASIC) {
@@ -546,7 +563,7 @@ private fun NoteEditor(card: Card?, note: Note?, noteCards: Int, onSave: (NoteDr
                     else "Ligue para estudar também o caminho contrário (por exemplo, português → inglês).",
                 )
             }
-        } else {
+        } else if (type == NoteType.CLOZE) {
             LcdValueField("Texto", clozeText, { clozeText = it }, autoFocus = card == null)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Key("[...] Esconder trecho", {
@@ -556,6 +573,9 @@ private fun NoteEditor(card: Card?, note: Note?, noteCards: Int, onSave: (NoteDr
                 Text(if (holes == 1) "1 ficha" else "$holes fichas", style = Type.mono(13.sp, 0.08.em), color = LocalLcd.current.muted)
             }
             Hint("Selecione um trecho e toque em Esconder, ou escreva {{assim}}. Cada lacuna vira uma ficha; {{c1::...}} em dois lugares vira uma ficha só.")
+            LcdField("Extra (opcional)", back, { back = it }, singleLine = false, minLines = 2, style = Type.mono(16.sp))
+        } else {
+            OcclusionEditor(occImage, occlusion, { occlusion = it }, onPickImage = { pickOccImage = true })
             LcdField("Extra (opcional)", back, { back = it }, singleLine = false, minLines = 2, style = Type.mono(16.sp))
         }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -567,8 +587,11 @@ private fun NoteEditor(card: Card?, note: Note?, noteCards: Int, onSave: (NoteDr
             Key("◇ Diagrama", { addDiagram = true }, Modifier.weight(1f), KeyVariant.OUTLINE)
         }
         Preview(
-            if (type == NoteType.CLOZE) listOf(clozeRender(normalizeCloze(clozeText.text), 0, reveal = true), listOf(back to false))
-            else listOf(listOf(front to false), listOf(back to false)),
+            when (type) {
+                NoteType.CLOZE -> listOf(clozeRender(normalizeCloze(clozeText.text), 0, reveal = true), listOf(back to false))
+                NoteType.OCCLUSION -> listOf(listOf(back to false))
+                NoteType.BASIC -> listOf(listOf(front to false), listOf(back to false))
+            },
             explanation,
         )
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -581,7 +604,12 @@ private fun NoteEditor(card: Card?, note: Note?, noteCards: Int, onSave: (NoteDr
             Key("Salvar ▮", save, Modifier.weight(1f), enabled = valid)
         }
     }
-    val fields = if (type == NoteType.CLOZE) listOf("Texto", "Extra", "Explicação") else listOf("Frente", "Verso", "Explicação")
+    val fields = when (type) {
+        NoteType.CLOZE -> listOf("Texto", "Extra", "Explicação")
+        NoteType.OCCLUSION -> listOf("Extra", "Explicação") // a imagem da oclusão se escolhe no editor dela
+        NoteType.BASIC -> listOf("Frente", "Verso", "Explicação")
+    }
+    val firstField = if (type == NoteType.OCCLUSION) 1 else 0
     fun insert(field: Int, md: String) {
         when {
             field == 2 -> explanation = appendBlock(explanation, md)
@@ -597,8 +625,9 @@ private fun NoteEditor(card: Card?, note: Note?, noteCards: Int, onSave: (NoteDr
             else -> front = appendBlock(front, md)
         }
     }
-    if (addImage) ImageDialog(fields, onInsert = ::insert, onClose = { addImage = false })
-    if (addDiagram) DiagramDialog(fields, onInsert = ::insert, onClose = { addDiagram = false })
+    if (addImage) ImageDialog(fields, onInsert = { f, md -> insert(f + firstField, md) }, onClose = { addImage = false })
+    if (addDiagram) DiagramDialog(fields, onInsert = { f, md -> insert(f + firstField, md) }, onClose = { addDiagram = false })
+    if (pickOccImage) ImageDialog(listOf("Imagem"), onInsert = { _, md -> occImage = md }, onClose = { pickOccImage = false })
     if (confirm) {
         ConfirmDialog(
             if (note != null) "Excluir nota" else "Excluir ficha",
