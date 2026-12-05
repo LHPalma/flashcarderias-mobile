@@ -56,4 +56,26 @@ class MediaTest {
         assertEquals("![grafo K4 em destaque](a.png)", imageMarkdown("a.png", "grafo [K4] em\ndestaque"))
         assertEquals(listOf(Block.Image("a.png", "grafo K4 em destaque", false)), blocks(listOf(imageMarkdown("a.png", "grafo [K4] em\ndestaque") to false)))
     }
+
+    @Test fun ankiImgTagsBecomeImages() {
+        assertEquals("Que osso?\n![fêmur & cia](femur.jpg)", htmlToText("""Que osso?<br><img src="femur.jpg" alt="fêmur &amp; cia">"""))
+        assertEquals("[imagem]", htmlToText("<img src='pasta/a.png'>")) // com pasta não dá para achar no app
+        assertEquals("![](a.png)", htmlToText("<img alt='' src=a.png />"))
+    }
+
+    @Test fun exportAndImportKeepTheImages() {
+        val cards = listOf(ParsedCard("Quantas arestas?\n![grafo \"K4\"](k4.png)", "6", listOf("grafos"), "![](dica.png)"))
+        val txt = toAnki("Grafos", cards)
+        assertTrue(txt, txt.contains("""<img src="k4.png" alt="grafo &quot;K4&quot;">"""))
+        assertEquals(cards, parseAnki(txt).cards)
+    }
+
+    @Test fun renamesTheFilesCitedInTheText() {
+        val names = mapOf("foto 1.jpg" to "abc.jpg", "b.png" to "def.png")
+        assertEquals(
+            """<img src="abc.jpg"> e ![x](def.png) e <img src="outra.png">""",
+            renameMediaRefs("""<img src='foto 1.jpg'> e ![x](b.png) e <img src="outra.png">""", names),
+        )
+        assertEquals(listOf(ParsedCard("Veja![](abc.jpg)", "ok", emptyList())), parseAnki(renameMediaRefs("#html:true\nVeja<img src=\"foto 1.jpg\">\tok", names)).cards)
+    }
 }

@@ -117,4 +117,35 @@ class MediaStoreTest {
         )
         assertEquals(setOf("a.png", "b.jpg", "c.png"), backup.mediaRefs())
     }
+
+    @Test fun deckZipRoundTrip() {
+        val k4 = store.add(image(30, 20, Bitmap.CompressFormat.PNG, Color.RED))!!
+        val txt = io.github.lhpalma.flashcards.core.toAnki(
+            "Grafos", listOf(io.github.lhpalma.flashcards.core.ParsedCard("Quantas arestas?\n![K4]($k4)", "6", emptyList())),
+        )
+        val zip = ByteArrayOutputStream().also { DeckArchive.write(it, "grafos.txt", txt, listOf(store.file(k4)!!)) }.toByteArray()
+        val other = MediaStore(File(store.dir.parentFile, store.dir.name + "-outro"))
+        val back = io.github.lhpalma.flashcards.core.parseAnki(DeckArchive.read(zip.inputStream()) { other.add(it) })
+        assertEquals("Quantas arestas?\n![K4]($k4)", back.cards.single().front)
+        assertNotNull(other.file(k4))
+    }
+
+    @Test fun handMadeDeckZipWithFoldersAndOtherNames() {
+        val photo = image(40, 40, Bitmap.CompressFormat.JPEG, Color.GREEN)
+        val zip = ByteArrayOutputStream().also { out ->
+            ZipOutputStream(out).use { z ->
+                z.putNextEntry(ZipEntry("meu deck/fichas.txt"))
+                z.write("#html:true\nQue cor?<br><img src=\"Foto Verde.jpg\">\tverde\n".toByteArray())
+                z.putNextEntry(ZipEntry("meu deck/imagens/Foto Verde.jpg")); z.write(photo)
+                z.putNextEntry(ZipEntry("__MACOSX/meu deck/._Foto Verde.jpg")); z.write(byteArrayOf(0, 0))
+                z.putNextEntry(ZipEntry("meu deck/quebrada.png")); z.write("não é imagem".toByteArray())
+                z.closeEntry()
+            }
+        }.toByteArray()
+        val card = io.github.lhpalma.flashcards.core.parseAnki(DeckArchive.read(zip.inputStream()) { store.add(it) }).cards.single()
+        val name = io.github.lhpalma.flashcards.core.imageRefs(card.front).single()
+        assertTrue(name, name.endsWith(".jpg"))
+        assertNotNull(store.file(name))
+        assertEquals(1, store.all().size)
+    }
 }

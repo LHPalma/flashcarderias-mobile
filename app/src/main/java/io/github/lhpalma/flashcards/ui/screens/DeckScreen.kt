@@ -1,5 +1,8 @@
 package io.github.lhpalma.flashcards.ui.screens
 
+import androidx.compose.runtime.rememberCoroutineScope
+import io.github.lhpalma.flashcards.writeDeck
+import io.github.lhpalma.flashcards.readDeckText
 import io.github.lhpalma.flashcards.ui.components.RichText
 import io.github.lhpalma.flashcards.core.hasImage
 import io.github.lhpalma.flashcards.core.labelImages
@@ -165,7 +168,7 @@ class DeckViewModel(private val app: FlashcardsApp, private val deckId: Long) : 
 
     fun importTxt(uri: Uri) = viewModelScope.launch {
         val name = app.files.displayName(uri)
-        val parsed = runCatching { parseAnki(app.files.readText(uri)) }.getOrNull()
+        val parsed = runCatching { parseAnki(app.readDeckText(uri)) }.getOrNull()
         if (parsed == null || parsed.cards.isEmpty()) {
             status.value = "Não encontrei fichas em $name."
             return@launch
@@ -175,13 +178,16 @@ class DeckViewModel(private val app: FlashcardsApp, private val deckId: Long) : 
         status.value = "$n fichas novas de $name${if (skipped > 0) " ($skipped já existiam)" else ""}."
     }
 
-    /** Exporta no formato do Anki, com o caminho de grupos ("Livros::Meu Livro"). */
-    fun exportTxt(uri: Uri) = viewModelScope.launch {
+    /** O deck tem imagem? Então exporta em `.zip`, com as imagens. */
+    suspend fun exportsZip(): Boolean = repo.ankiRows(deckId).any { hasImage(it.front + it.back + it.explanation) }
+
+    /** Exporta no formato do Anki, com o caminho de grupos ("Livros::Meu Livro"); com [zip], junto com as imagens. */
+    fun exportTxt(uri: Uri, zip: Boolean) = viewModelScope.launch {
         val s = ui.value
         val deck = s.deck ?: return@launch
         val path = groupPath(s.groups, deck.groupId) + deck.name
         status.value = try {
-            app.files.writeText(uri, toAnki(path.joinToString("::"), repo.ankiRows(deckId)))
+            app.writeDeck(uri, "${slug(deck.name)}.txt", toAnki(path.joinToString("::"), repo.ankiRows(deckId)), zip)
             "Deck exportado."
         } catch (e: Exception) {
             "Não consegui salvar o arquivo."
@@ -388,6 +394,7 @@ fun DeckScreen(
             onExamDate = vm::setExamDate,
             onImport = vm::importTxt,
             onExport = vm::exportTxt,
+            exportsZip = vm::exportsZip,
             onDelete = { vm.deleteDeck(onBack) },
             onClose = { menu = false },
         )
@@ -645,14 +652,17 @@ private fun DeckMenu(
     onTypeAnswer: (Boolean) -> Unit,
     onExamDate: (Long?) -> Unit,
     onImport: (Uri) -> Unit,
-    onExport: (Uri) -> Unit,
+    onExport: (Uri, Boolean) -> Unit,
+    exportsZip: suspend () -> Boolean,
     onDelete: () -> Unit,
     onClose: () -> Unit,
 ) {
     var name by remember { mutableStateOf(deck.name) }
     var confirm by remember { mutableStateOf(false) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) { onImport(uri); onClose() } }
-    val create = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri -> if (uri != null) onExport(uri) }
+    val create = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri -> if (uri != null) onExport(uri, false) }
+    val createZip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri -> if (uri != null) onExport(uri, true) }
+    val scope = rememberCoroutineScope()
     val rename = { if (name.isNotBlank()) { onRename(name); onClose() } }
 
     LcdDialog(onClose) {
@@ -697,9 +707,12 @@ private fun DeckMenu(
             Hint("Até a prova, os intervalos ficam mais curtos para tudo ser revisto antes dela, e as novas são distribuídas pelos dias que faltam.")
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Key("Importar .txt", { pick.launch(TXT_TYPES) }, Modifier.weight(1f), KeyVariant.OUTLINE)
-            Key("Exportar .txt", { create.launch("${slug(deck.name)}.txt") }, Modifier.weight(1f), KeyVariant.OUTLINE)
+            Key("Importar", { pick.launch(TXT_TYPES) }, Modifier.weight(1f), KeyVariant.OUTLINE)
+            Key("Exportar", {
+                scope.launch { if (exportsZip()) createZip.launch("${slug(deck.name)}.zip") else create.launch("${slug(deck.name)}.txt") }
+            }, Modifier.weight(1f), KeyVariant.OUTLINE)
         }
+        Hint("Formato .txt do Anki. Com imagens, o deck vai num .zip com elas.")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Key("Excluir deck", { confirm = true }, variant = KeyVariant.OUTLINE)
             Key("Fechar", onClose, Modifier.weight(1f))

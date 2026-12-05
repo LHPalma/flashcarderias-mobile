@@ -30,7 +30,7 @@ inline fun <reified VM : ViewModel> appViewModel(key: String? = null, crossinlin
     viewModel(key = key) { create(this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY] as FlashcardsApp) }
 
 const val TXT_TYPES_HINT = "text/*"
-val TXT_TYPES = arrayOf("text/plain", "text/*", "text/tab-separated-values", "text/csv", "application/octet-stream")
+val TXT_TYPES = arrayOf("text/plain", "text/*", "text/tab-separated-values", "text/csv", "application/zip", "application/octet-stream")
 val JSON_TYPES = arrayOf("application/json", "application/zip", "text/*", "application/octet-stream")
 
 /** Nome do arquivo de backup do dia, igual ao do app web. Com imagens, `.zip`. */

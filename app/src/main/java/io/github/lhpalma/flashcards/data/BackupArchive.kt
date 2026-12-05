@@ -67,7 +67,7 @@ object BackupArchive {
         }
     }
 
-    private fun readLimited(input: InputStream): ByteArray {
+    internal fun readLimited(input: InputStream): ByteArray {
         val out = java.io.ByteArrayOutputStream()
         val buf = ByteArray(64 * 1024)
         var total = 0L
@@ -86,3 +86,48 @@ object BackupArchive {
 fun Backup.mediaRefs(): Set<String> =
     (cards.flatMap { listOf(it.front, it.back, it.explanation) } + notes.flatMap { listOf(it.front, it.back, it.explanation) })
         .flatMapTo(mutableSetOf()) { imageRefs(it) }
+
+/**
+ * Deck em `.zip`: o arquivo de texto do Anki (`.txt`) e as imagens, soltas ou em pastas. É o que "Exportar" gera quando
+ * o deck tem imagens, e o importar também aceita zips montados à mão.
+ */
+object DeckArchive {
+    private val TEXT = Regex(""".*\.(txt|tsv|csv)$""", RegexOption.IGNORE_CASE)
+    private val IMAGE = Regex(""".*\.(jpe?g|png|webp|gif)$""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Lê o zip: cada imagem passa por [store], que a guarda e devolve o nome novo (nulo se não for imagem de verdade),
+     * e as citações dela no texto passam a usar esse nome. Devolve o texto do deck; erro se não houver texto.
+     */
+    fun read(input: InputStream, store: (ByteArray) -> String?): String {
+        var text: String? = null
+        val names = mutableMapOf<String, String>()
+        ZipInputStream(input.buffered()).use { zip ->
+            while (true) {
+                val e = zip.nextEntry ?: break
+                if (e.isDirectory || e.name.split('/').any { it.startsWith("__MACOSX") || it.startsWith(".") }) continue
+                // Só o nome do arquivo importa (como no Anki, as imagens são citadas sem pasta); nada é gravado com ele.
+                val base = e.name.substringAfterLast('/')
+                when {
+                    IMAGE.matches(base) -> store(BackupArchive.readLimited(zip))?.let { names[base] = it }
+                    text == null && TEXT.matches(base) -> text = String(BackupArchive.readLimited(zip), Charsets.UTF_8)
+                }
+            }
+        }
+        return io.github.lhpalma.flashcards.core.renameMediaRefs(text ?: throw InvalidBackupException(), names)
+    }
+
+    /** Zip com [txtName] e as imagens, soltas na raiz (como o Anki espera a pasta de mídia). */
+    fun write(out: OutputStream, txtName: String, text: String, media: List<File>) {
+        ZipOutputStream(out.buffered()).use { zip ->
+            zip.putNextEntry(ZipEntry(txtName))
+            zip.write(text.toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+            for (f in media.distinctBy { it.name }) {
+                zip.putNextEntry(ZipEntry(f.name))
+                f.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+        }
+    }
+}

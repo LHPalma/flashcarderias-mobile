@@ -76,3 +76,9 @@ fun labelImages(text: String): String = IMAGE.replace(text) { m ->
 
 /** O texto sem as imagens (para comparar a resposta digitada). */
 fun stripImages(text: String): String = IMAGE.replace(text, "").replace(Regex("""\n{3,}"""), "\n\n").trim()
+
+/** Cada imagem vira `<img src="arquivo" alt="descrição">`, como o Anki guarda (para exportar o deck). */
+fun imagesToImgTags(text: String): String = IMAGE.replace(text) { m ->
+    val alt = escapeHtml(m.groupValues[1].trim())
+    if (alt.isEmpty()) "<img src=\"${m.groupValues[2]}\">" else "<img src=\"${m.groupValues[2]}\" alt=\"$alt\">"
+}

@@ -187,6 +187,19 @@ class Backups(private val app: FlashcardsApp) {
     }
 }
 
+/** Texto de um deck para importar: um `.txt` do Anki ou um `.zip` com o `.txt` e as imagens (que ficam guardadas). */
+suspend fun FlashcardsApp.readDeckText(uri: Uri): String = withContext(Dispatchers.IO) {
+    if (!BackupArchive.isZip(files.head(uri, 4))) return@withContext files.readText(uri)
+    files.open(uri).use { input -> io.github.lhpalma.flashcards.data.DeckArchive.read(input) { bytes -> media.add(bytes) } }
+}
+
+/** Grava o deck exportado: o `.txt` ou, com [zip], um `.zip` com ele e as imagens que ele cita. */
+suspend fun FlashcardsApp.writeDeck(uri: Uri, txtName: String, text: String, zip: Boolean) = withContext(Dispatchers.IO) {
+    if (!zip) return@withContext files.writeText(uri, text)
+    val refs = Regex("""<img\b[^>]*\bsrc="([^"]+)"""").findAll(text).map { it.groupValues[1] }.toSortedSet()
+    files.openWrite(uri).use { io.github.lhpalma.flashcards.data.DeckArchive.write(it, txtName, text, refs.mapNotNull { r -> media.file(r) }) }
+}
+
 /** Hora atual, emitida a cada [periodMs]. Serve para refazer contagens que dependem do relógio. */
 fun clock(periodMs: Long): Flow<Long> = flow {
     while (true) {
