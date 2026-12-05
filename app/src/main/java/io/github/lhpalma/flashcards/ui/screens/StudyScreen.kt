@@ -1,5 +1,8 @@
 package io.github.lhpalma.flashcards.ui.screens
 
+import io.github.lhpalma.flashcards.ui.components.RichText
+import io.github.lhpalma.flashcards.core.stripImages
+import io.github.lhpalma.flashcards.core.labelImages
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -296,7 +299,7 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
         if (s.ai == ExplainState.Busy) return
         ui.update { it.copy(ai = ExplainState.Busy) }
         viewModelScope.launch {
-            val out = app.explainer.explain(key, card.front, card.back, s.deckNames[card.deckId], card.tags)
+            val out = app.explainer.explain(key, labelImages(card.front), labelImages(card.back), s.deckNames[card.deckId], card.tags)
             val state = when (out) {
                 is Explainer.Outcome.Text -> ExplainState.Done(out.text)
                 is Explainer.Outcome.Failed -> ExplainState.Failed(out.message)
@@ -497,7 +500,7 @@ private fun SessionDone(ui: StudyUi, leave: @Composable androidx.compose.foundat
             if (ui.missed.isNotEmpty()) {
                 Label("Fichas que você errou (${ui.missed.size})", onPanel = true)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for (id in ui.missed) Text("• ${ui.cards[id]?.front ?: ""}", style = Type.mono(14.sp))
+                    for (id in ui.missed) Text("• ${labelImages(ui.cards[id]?.front ?: "")}", style = Type.mono(14.sp))
                 }
             }
         }
@@ -514,7 +517,7 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
     val note = current.noteId?.let { ui.notes[it] }
     val cloze = note?.takeIf { it.type == NoteType.CLOZE }
     // No cloze, a resposta a digitar é só o trecho escondido.
-    val expected = cloze?.let { clozeAnswer(it.front, current.ord) } ?: current.back
+    val expected = stripImages(cloze?.let { clozeAnswer(it.front, current.ord) } ?: current.back)
     val check = remember(current.id, ui.flipped, ui.typing) { if (ui.typing && ui.flipped) compareAnswer(ui.typed, expected) else null }
     val kind = when {
         cloze != null -> "Lacuna ${current.ord}"
@@ -665,12 +668,12 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
                                 FaceHeader(listOfNotNull(if (ui.learning) "Aprender" else "Verso", kind).joinToString(" · "), tag, lcd.panel)
                                 Column {
                                     if (cloze == null) {
-                                        MathText(listOf("> ${current.front}" to false), Type.mono(13.sp, 0.06.em), Modifier.padding(bottom = 12.dp))
+                                        MathText(listOf("> ${labelImages(current.front)}" to false), Type.mono(13.sp, 0.06.em), Modifier.padding(bottom = 12.dp))
                                     }
                                     if (check != null && !ui.learning) TypedCheck(check, ui.typed.isBlank())
                                     if (cloze != null) {
                                         ClozeText(clozeRender(cloze.front, current.ord, reveal = true), lcd.panel, lcd.back, hidden = false)
-                                        if (cloze.back.isNotBlank()) MathText(listOf(cloze.back to false), Type.mono(15.sp), Modifier.padding(bottom = 12.dp))
+                                        if (cloze.back.isNotBlank()) RichText(listOf(cloze.back to false), Type.mono(15.sp), Modifier.padding(bottom = 12.dp))
                                     } else {
                                         CardText(current.back, 28.sp)
                                     }
@@ -811,7 +814,7 @@ private fun Explanation(text: String, title: String = "Por quê", prominent: Boo
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(title.up(), style = Type.mono(11.sp, 0.16.em))
-        MathText(listOf(text to false), Type.mono(if (prominent) 17.sp else 15.sp))
+        RichText(text, Type.mono(if (prominent) 17.sp else 15.sp))
     }
 }
 
@@ -829,14 +832,14 @@ private fun ClozeText(parts: List<Pair<String, Boolean>>, markBg: androidx.compo
         length > 60 -> 28.sp
         else -> 34.sp
     }
-    MathText(parts, Type.lcd(size).copy(lineHeight = size * 1.15), Modifier.padding(vertical = 14.dp), markBg, markFg, maskIsText = hidden)
+    RichText(parts, Type.lcd(size).copy(lineHeight = size * 1.15), Modifier.padding(vertical = 14.dp), markBg, markFg, maskIsText = hidden)
 }
 
 @Composable
 private fun CardText(text: String, size: androidx.compose.ui.unit.TextUnit) {
     // O texto da ficha fica como foi escrito: em caixa-alta, δ vira Δ, n vira N, "Co" vira "CO" (a notação perde o sentido).
     // Fórmulas entre \( \) ou \[ \] são desenhadas pelo KaTeX.
-    MathText(listOf(text to false), Type.lcd(size).copy(lineHeight = size * 1.02), Modifier.padding(vertical = 14.dp))
+    RichText(text, Type.lcd(size).copy(lineHeight = size * 1.02), Modifier.padding(vertical = 14.dp))
 }
 
 /** Tecla de resposta: nome, prazo que ela vai gerar e de 1 a 4 quadradinhos acesos. */

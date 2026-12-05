@@ -1,5 +1,6 @@
 package io.github.lhpalma.flashcards.ui.screens
 
+import io.github.lhpalma.flashcards.core.labelImages
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -119,7 +120,7 @@ class ProgressViewModel(app: FlashcardsApp) : ViewModel() {
         repo.observeCardInfo(),
         repo.observeCounts(clock(60_000)),
     ) { answers, decks, cards, counts ->
-        val fronts = cards.associate { it.id to it.front }
+        val fronts = cards.associate { it.id to labelImages(it.front) }
         val time = timeStats(answers)
         val miss = misses(answers)
         val names = decks.associate { it.id.toString() to it.name }

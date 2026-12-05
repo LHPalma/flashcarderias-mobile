@@ -147,8 +147,29 @@ class ScreenshotTest {
             }
         }
         dao.insertReviews(logs)
+        // Ficha com imagem (um grafo K4 desenhado aqui), já em revisão para não entrar no "Estudar tudo".
+        val k4 = app.media.add(drawK4())!!
+        val graphs = repo.createDeck("Teoria dos Grafos")
+        repo.saveCard(
+            graphs, null, "Quantas arestas tem este grafo?\n${io.github.lhpalma.flashcards.core.imageMarkdown(k4, "grafo completo com 4 vértices")}",
+            "6 arestas: é o K4, com n(n-1)/2 = 6", listOf("completos"),
+        )
+        dao.cardsOfDeck(graphs).forEach { dao.updateCard(it.copy(state = CardState.REVIEW, interval = 10, reps = 2, due = addDays(now, 10))) }
         repo.markBackup(now - 2 * DAY_MS)
         repo.setExamDate(en, addDays(now, 9) + 9 * 3_600_000L, now) // prova de inglês daqui a 9 dias
+    }
+
+    /** O grafo completo K4: quatro vértices, todos ligados entre si. */
+    private fun drawK4(): ByteArray {
+        val bmp = Bitmap.createBitmap(600, 400, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.drawColor(android.graphics.Color.WHITE)
+        val line = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 8f; color = 0xFF333333.toInt() }
+        val dot = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFD9480F.toInt() }
+        val v = listOf(150f to 80f, 450f to 80f, 450f to 320f, 150f to 320f)
+        for (i in v.indices) for (j in i + 1 until v.size) c.drawLine(v[i].first, v[i].second, v[j].first, v[j].second, line)
+        for ((x, y) in v) c.drawCircle(x, y, 30f, dot)
+        return java.io.ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
     }
 
     @Test
@@ -245,7 +266,7 @@ class ScreenshotTest {
         rule.onNodeWithText("LACUNAS").performClick()
         rule.onNodeWithContentDescription("Texto").performTextInput("A mitocôndria produz {{ATP}} por {{respiração celular}}: \\(C_6H_{12}O_6 + 6O_2 \\to 6CO_2\\).")
         // Com fórmula, o editor mostra a prévia (a WebView do KaTeX; no Robolectric ela não desenha, só entra na tela).
-        rule.onNodeWithText("PRÉVIA DAS FÓRMULAS").assertExists()
+        rule.onNodeWithText("PRÉVIA").assertExists()
         shot("06b-cloze-editor")
         rule.onNodeWithText("CANCELAR").performClick()
         rule.onNodeWithContentDescription("Voltar").performClick()
@@ -326,5 +347,36 @@ class ScreenshotTest {
         rule.waitUntil(10_000) { rule.onAllNodesWithText("ENTENDA").fetchSemanticsNodes().isNotEmpty() }
         check(runBlocking { app.db.dao().allReviews() }.count { it.unknown } == 1) { "o \"não sei\" de bonjour não ficou no histórico" }
         api.shutdown()
+
+        // Imagem na ficha: a lista mostra um rótulo, o editor mostra a prévia e o estudo mostra a imagem, com zoom.
+        rule.onNodeWithContentDescription("Sair do estudo").performClick()
+        waitText("DISTRIBUIÇÃO POR ESTÁGIO")
+        rule.onNodeWithContentDescription("Voltar").performClick()
+        waitDesc("Abrir deck Teoria dos Grafos")
+        rule.onNodeWithContentDescription("Abrir deck Teoria dos Grafos").performScrollTo().performClick()
+        waitText("DISTRIBUIÇÃO POR ESTÁGIO")
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("[imagem: grafo completo com 4 vértices]", substring = true))
+        rule.onNodeWithText("[imagem: grafo completo com 4 vértices]", substring = true).performClick()
+        waitText("EDITAR FICHA")
+        rule.waitUntil(10_000) { rule.onAllNodesWithContentDescription("grafo completo com 4 vértices").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("PRÉVIA").performScrollTo()
+        shot("14-image-editor")
+        rule.onNodeWithText("▣ INSERIR IMAGEM").performClick()
+        waitText("ESCOLHER DA GALERIA")
+        shot("14b-image-dialog")
+        rule.onAllNodesWithText("CANCELAR").let { it[it.fetchSemanticsNodes().size - 1].performClick() }
+        rule.onNodeWithText("CANCELAR").performClick()
+        rule.onNodeWithText("ESTUDO PERSONALIZADO").performClick()
+        waitText("REVISÃO RÁPIDA")
+        rule.onNodeWithText("▶ REVISÃO RÁPIDA").performClick()
+        waitText("FRENTE")
+        rule.waitUntil(10_000) { rule.onAllNodesWithContentDescription("grafo completo com 4 vértices").fetchSemanticsNodes().isNotEmpty() }
+        shot("15-image-front")
+        rule.onNodeWithContentDescription("Ampliar imagem").performClick()
+        waitText("PINÇA PARA AMPLIAR")
+        shot("15b-image-zoom")
+        rule.onNodeWithText("✕ FECHAR").performClick()
+        rule.waitUntil(10_000) { rule.onAllNodesWithText("PINÇA PARA AMPLIAR").fetchSemanticsNodes().isEmpty() }
+        waitText("FRENTE")
     }
 }

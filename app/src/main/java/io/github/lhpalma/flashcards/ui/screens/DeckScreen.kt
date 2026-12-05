@@ -1,5 +1,11 @@
 package io.github.lhpalma.flashcards.ui.screens
 
+import androidx.compose.runtime.rememberCoroutineScope
+import io.github.lhpalma.flashcards.writeDeck
+import io.github.lhpalma.flashcards.readDeckText
+import io.github.lhpalma.flashcards.ui.components.RichText
+import io.github.lhpalma.flashcards.core.hasImage
+import io.github.lhpalma.flashcards.core.labelImages
 import android.app.DatePickerDialog
 import android.net.Uri
 import androidx.compose.ui.platform.LocalContext
@@ -102,7 +108,6 @@ import io.github.lhpalma.flashcards.ui.components.Seg
 import io.github.lhpalma.flashcards.ui.components.Page
 import io.github.lhpalma.flashcards.ui.components.up
 import io.github.lhpalma.flashcards.ui.theme.LocalLcd
-import io.github.lhpalma.flashcards.ui.components.MathText
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material3.LocalContentColor
 import io.github.lhpalma.flashcards.ui.theme.Type
@@ -163,7 +168,7 @@ class DeckViewModel(private val app: FlashcardsApp, private val deckId: Long) : 
 
     fun importTxt(uri: Uri) = viewModelScope.launch {
         val name = app.files.displayName(uri)
-        val parsed = runCatching { parseAnki(app.files.readText(uri)) }.getOrNull()
+        val parsed = runCatching { parseAnki(app.readDeckText(uri)) }.getOrNull()
         if (parsed == null || parsed.cards.isEmpty()) {
             status.value = "Não encontrei fichas em $name."
             return@launch
@@ -173,13 +178,16 @@ class DeckViewModel(private val app: FlashcardsApp, private val deckId: Long) : 
         status.value = "$n fichas novas de $name${if (skipped > 0) " ($skipped já existiam)" else ""}."
     }
 
-    /** Exporta no formato do Anki, com o caminho de grupos ("Livros::Meu Livro"). */
-    fun exportTxt(uri: Uri) = viewModelScope.launch {
+    /** O deck tem imagem? Então exporta em `.zip`, com as imagens. */
+    suspend fun exportsZip(): Boolean = repo.ankiRows(deckId).any { hasImage(it.front + it.back + it.explanation) }
+
+    /** Exporta no formato do Anki, com o caminho de grupos ("Livros::Meu Livro"); com [zip], junto com as imagens. */
+    fun exportTxt(uri: Uri, zip: Boolean) = viewModelScope.launch {
         val s = ui.value
         val deck = s.deck ?: return@launch
         val path = groupPath(s.groups, deck.groupId) + deck.name
         status.value = try {
-            app.files.writeText(uri, toAnki(path.joinToString("::"), repo.ankiRows(deckId)))
+            app.writeDeck(uri, "${slug(deck.name)}.txt", toAnki(path.joinToString("::"), repo.ankiRows(deckId)), zip)
             "Deck exportado."
         } catch (e: Exception) {
             "Não consegui salvar o arquivo."
@@ -386,6 +394,7 @@ fun DeckScreen(
             onExamDate = vm::setExamDate,
             onImport = vm::importTxt,
             onExport = vm::exportTxt,
+            exportsZip = vm::exportsZip,
             onDelete = { vm.deleteDeck(onBack) },
             onClose = { menu = false },
         )
@@ -459,8 +468,8 @@ private fun CardRow(n: Int, c: Card, note: Note?, now: Long, fsrs: Boolean, unkn
             style = Type.mono(11.sp, 0.14.em),
             color = lcd.muted,
         )
-        Text(c.front, style = Type.lcd(24.sp))
-        Text("> ${c.back}", style = Type.mono(14.sp), maxLines = 3, overflow = TextOverflow.Ellipsis)
+        Text(labelImages(c.front), style = Type.lcd(24.sp))
+        Text("> ${labelImages(c.back)}", style = Type.mono(14.sp), maxLines = 3, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -489,6 +498,7 @@ private fun NoteEditor(card: Card?, note: Note?, noteCards: Int, onSave: (NoteDr
     var explanation by remember { mutableStateOf(note?.explanation ?: card?.explanation ?: "") }
     var tags by remember { mutableStateOf((note?.tags ?: card?.tags)?.joinToString(" ") ?: "") }
     var confirm by remember { mutableStateOf(false) }
+    var addImage by remember { mutableStateOf(false) }
     val holes = remember(clozeText.text) { clozeNumbers(normalizeCloze(clozeText.text)).size }
     val valid = when (type) {
         NoteType.BASIC -> front.isNotBlank() && back.isNotBlank()
@@ -550,7 +560,8 @@ private fun NoteEditor(card: Card?, note: Note?, noteCards: Int, onSave: (NoteDr
             LcdField("Explicação / por quê (opcional)", explanation, { explanation = it }, singleLine = false, minLines = 2, style = Type.mono(16.sp))
             Hint("Raciocínio, fonte ou exemplo. Aparece depois da resposta.")
         }
-        MathPreview(
+        Key("▣ Inserir imagem", { addImage = true }, Modifier.fillMaxWidth(), KeyVariant.OUTLINE)
+        Preview(
             if (type == NoteType.CLOZE) listOf(clozeRender(normalizeCloze(clozeText.text), 0, reveal = true), listOf(back to false))
             else listOf(listOf(front to false), listOf(back to false)),
             explanation,
@@ -564,6 +575,27 @@ private fun NoteEditor(card: Card?, note: Note?, noteCards: Int, onSave: (NoteDr
             Key("Cancelar", onClose, Modifier.weight(1f), KeyVariant.OUTLINE)
             Key("Salvar ▮", save, Modifier.weight(1f), enabled = valid)
         }
+    }
+    if (addImage) {
+        ImageDialog(
+            if (type == NoteType.CLOZE) listOf("Texto", "Extra", "Explicação") else listOf("Frente", "Verso", "Explicação"),
+            onInsert = { field, md ->
+                when {
+                    field == 2 -> explanation = appendBlock(explanation, md)
+                    field == 1 -> back = appendBlock(back, md)
+                    type == NoteType.CLOZE -> {
+                        // No texto das lacunas, a imagem entra onde está o cursor (pode ficar dentro de uma lacuna).
+                        val t = clozeText.text
+                        val at = clozeText.selection.max.coerceIn(0, t.length)
+                        val before = t.substring(0, at).let { if (it.isEmpty() || it.endsWith("\n")) it else it + "\n" }
+                        val after = t.substring(at).let { if (it.isEmpty() || it.startsWith("\n")) it else "\n" + it }
+                        clozeText = TextFieldValue(before + md + after, TextRange(before.length + md.length))
+                    }
+                    else -> front = appendBlock(front, md)
+                }
+            },
+            onClose = { addImage = false },
+        )
     }
     if (confirm) {
         ConfirmDialog(
@@ -620,14 +652,17 @@ private fun DeckMenu(
     onTypeAnswer: (Boolean) -> Unit,
     onExamDate: (Long?) -> Unit,
     onImport: (Uri) -> Unit,
-    onExport: (Uri) -> Unit,
+    onExport: (Uri, Boolean) -> Unit,
+    exportsZip: suspend () -> Boolean,
     onDelete: () -> Unit,
     onClose: () -> Unit,
 ) {
     var name by remember { mutableStateOf(deck.name) }
     var confirm by remember { mutableStateOf(false) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) { onImport(uri); onClose() } }
-    val create = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri -> if (uri != null) onExport(uri) }
+    val create = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri -> if (uri != null) onExport(uri, false) }
+    val createZip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri -> if (uri != null) onExport(uri, true) }
+    val scope = rememberCoroutineScope()
     val rename = { if (name.isNotBlank()) { onRename(name); onClose() } }
 
     LcdDialog(onClose) {
@@ -672,9 +707,12 @@ private fun DeckMenu(
             Hint("Até a prova, os intervalos ficam mais curtos para tudo ser revisto antes dela, e as novas são distribuídas pelos dias que faltam.")
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Key("Importar .txt", { pick.launch(TXT_TYPES) }, Modifier.weight(1f), KeyVariant.OUTLINE)
-            Key("Exportar .txt", { create.launch("${slug(deck.name)}.txt") }, Modifier.weight(1f), KeyVariant.OUTLINE)
+            Key("Importar", { pick.launch(TXT_TYPES) }, Modifier.weight(1f), KeyVariant.OUTLINE)
+            Key("Exportar", {
+                scope.launch { if (exportsZip()) createZip.launch("${slug(deck.name)}.zip") else create.launch("${slug(deck.name)}.txt") }
+            }, Modifier.weight(1f), KeyVariant.OUTLINE)
         }
+        Hint("Formato .txt do Anki. Com imagens, o deck vai num .zip com elas.")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Key("Excluir deck", { confirm = true }, variant = KeyVariant.OUTLINE)
             Key("Fechar", onClose, Modifier.weight(1f))
@@ -689,14 +727,14 @@ private fun DeckMenu(
 }
 
 /**
- * Prévia das fórmulas LaTeX enquanto se escreve: só aparece quando algum campo tem `\( … \)` ou `\[ … \]`, e mostra
+ * Prévia enquanto se escreve: só aparece quando algum campo tem fórmula (`\( … \)` ou `\[ … \]`) ou imagem, e mostra
  * os campos como vão aparecer no estudo (no cloze, com as lacunas preenchidas).
  */
 @Composable
-private fun MathPreview(fields: List<List<Pair<String, Boolean>>>, explanation: String) {
+private fun Preview(fields: List<List<Pair<String, Boolean>>>, explanation: String) {
     val all = fields + listOf(listOf(explanation to false))
     val shown = all.filter { f -> f.joinToString("") { it.first }.isNotBlank() }
-    if (shown.none { f -> hasMath(f.joinToString("") { it.first }) }) return
+    if (shown.none { f -> f.joinToString("") { it.first }.let { hasMath(it) || hasImage(it) } }) return
     val lcd = LocalLcd.current
     Column(
         Modifier
@@ -706,8 +744,8 @@ private fun MathPreview(fields: List<List<Pair<String, Boolean>>>, explanation: 
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         CompositionLocalProvider(LocalContentColor provides lcd.pt) {
-            Text("PRÉVIA DAS FÓRMULAS", style = Type.mono(11.sp, 0.16.em), color = lcd.pm)
-            for (f in shown) MathText(f, Type.lcd(22.sp).copy(lineHeight = 24.sp))
+            Text("PRÉVIA", style = Type.mono(11.sp, 0.16.em), color = lcd.pm)
+            for (f in shown) RichText(f, Type.lcd(22.sp).copy(lineHeight = 24.sp), imageHeight = 140.dp)
         }
     }
 }

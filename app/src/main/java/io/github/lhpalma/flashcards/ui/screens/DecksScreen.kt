@@ -1,5 +1,6 @@
 package io.github.lhpalma.flashcards.ui.screens
 
+import io.github.lhpalma.flashcards.readDeckText
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -116,13 +117,13 @@ class DecksViewModel(private val app: FlashcardsApp) : ViewModel() {
     fun importFile(uri: Uri) = viewModelScope.launch {
         val name = app.files.displayName(uri)
         val parsed = try {
-            parseAnki(app.files.readText(uri))
+            parseAnki(app.readDeckText(uri))
         } catch (e: Exception) {
             status.value = "Não consegui ler $name."
             return@launch
         }
         if (parsed.cards.isEmpty()) {
-            status.value = "Não encontrei fichas em $name. Use um .txt do Anki com campos separados por tab."
+            status.value = "Não encontrei fichas em $name. Use um .txt do Anki com campos separados por tab (ou um .zip com ele e as imagens)."
             return@launch
         }
         // "Livros::Psicologia::Meu Livro" vira o grupo Livros, dentro dele Psicologia, e o deck Meu Livro.
@@ -137,9 +138,9 @@ class DecksViewModel(private val app: FlashcardsApp) : ViewModel() {
         }
     }
 
-    suspend fun writeBackup(uri: Uri) {
+    suspend fun writeBackup(uri: Uri, zip: Boolean) {
         try {
-            app.files.writeText(uri, repo.encodeBackup(repo.exportBackup()))
+            app.backups.save(uri, zip)
             repo.markBackup()
             status.value = "Backup salvo."
         } catch (e: Exception) {
