@@ -12,6 +12,7 @@ private val MEDIA_NAME = Regex(NAME, RegexOption.IGNORE_CASE)
 /** Tipos de diagrama, escritos como bloco de código: a linha ` ```dot `, o código e a linha ` ``` `. */
 enum class DiagramKind(val label: String, vararg val tags: String) {
     DOT("Graphviz", "dot", "graphviz"),
+    MERMAID("Mermaid", "mermaid"),
     SVG("SVG", "svg");
 
     val tag: String get() = tags[0]

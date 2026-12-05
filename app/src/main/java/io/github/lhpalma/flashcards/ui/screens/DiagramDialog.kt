@@ -83,6 +83,7 @@ fun DiagramDialog(fields: List<String>, onInsert: (field: Int, markdown: String)
         Hint(
             when (kind) {
                 DiagramKind.DOT -> "Linguagem DOT do Graphviz: a -- b liga dois nós; a -> b é uma seta. Desenhado no aparelho, sem internet."
+                DiagramKind.MERMAID -> "Mermaid: fluxogramas, sequência, estados, classes, mapas mentais e mais. A primeira linha diz o tipo. Desenhado no aparelho, sem internet."
                 DiagramKind.SVG -> "SVG escrito à mão. Use currentColor para seguir a cor da ficha. Scripts e links são ignorados."
             },
         )

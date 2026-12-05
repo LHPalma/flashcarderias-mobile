@@ -96,6 +96,8 @@ class MediaTest {
         val multi = "```Graphviz\ndigraph {\n  a -> b [label=\"![x](a.png)\"]\n}\n```"
         assertEquals(listOf(Block.Diagram(DiagramKind.DOT, "digraph {\n  a -> b [label=\"![x](a.png)\"]\n}", false)), blocks(listOf(multi to false)))
         assertEquals(listOf(Block.Diagram(DiagramKind.SVG, "<svg/>", true)), blocks(listOf("```svg\n<svg/>\n```" to true)))
+        val mm = "```mermaid\nflowchart TD\n  A[Início] -->|sim| B\n```"
+        assertEquals(listOf(Block.Diagram(DiagramKind.MERMAID, "flowchart TD\n  A[Início] -->|sim| B", false)), blocks(listOf(mm to false)))
     }
 
     @Test fun unknownOrUnclosedFencesStayText() {
@@ -129,6 +131,7 @@ class MediaTest {
         assertTrue(html.contains("<script src=\"viz-global.js\"></script><script src=\"diagram.js\"></script>"))
         assertTrue(html.contains("data-kind=\"dot\""))
         assertFalse(diagramHtml(DiagramKind.SVG, "<svg/>", DiagramStyle("red")).contains("viz-global.js"))
+        assertTrue(diagramHtml(DiagramKind.MERMAID, "pie", DiagramStyle("red")).contains("<script src=\"mermaid.min.js\"></script><script src=\"diagram.js\"></script>"))
     }
 
     @Test fun everyTemplateIsADiagram() {
