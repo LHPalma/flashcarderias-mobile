@@ -42,9 +42,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * Inserir imagem numa ficha: da galeria, da câmera ou da área de transferência. A imagem é guardada (comprimida) na
- * pasta do app e o campo escolhido em [fields] recebe `![descrição](arquivo)`. [onInsert] recebe o índice do campo e
- * esse texto.
+ * Inserir imagem numa ficha: da galeria, da câmera ou da área de transferência, com recorte e giro opcionais
+ * ([ImageCropper]). A imagem é guardada (comprimida) na pasta do app e o campo escolhido em [fields] recebe
+ * `![descrição](arquivo)`. [onInsert] recebe o índice do campo e esse texto.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -57,6 +57,7 @@ fun ImageDialog(fields: List<String>, onInsert: (field: Int, markdown: String) -
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var cameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var editing by rememberSaveable { mutableStateOf(false) }
 
     fun take(uri: Uri?) {
         if (uri == null) return
@@ -79,39 +80,45 @@ fun ImageDialog(fields: List<String>, onInsert: (field: Int, markdown: String) -
     val clip = remember { clipboardImage(context) }
 
     LcdDialog(onClose) {
-        DialogTitle("Inserir imagem")
         val picked = file
-        if (picked == null) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Key("Escolher da galeria", {
-                    gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                }, Modifier.fillMaxWidth(), enabled = !busy)
-                Key("Tirar foto", {
-                    val uri = cameraTarget(context)
-                    cameraUri = uri
-                    runCatching { camera.launch(uri) }.onFailure { error = "Nenhum app de câmera disponível." }
-                }, Modifier.fillMaxWidth(), KeyVariant.OUTLINE, enabled = !busy)
-                if (clip != null) Key("Colar imagem copiada", { take(clip) }, Modifier.fillMaxWidth(), KeyVariant.OUTLINE, enabled = !busy)
-            }
-            Hint(if (busy) "Preparando a imagem…" else "A imagem fica guardada no app, reduzida e comprimida, e entra no backup.")
+        if (editing && picked != null) {
+            DialogTitle("Recortar e girar")
+            ImageCropper(picked, onDone = { file = it; editing = false }, onCancel = { editing = false })
         } else {
-            CardImage(picked, alt, null, maxHeight = 180.dp)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                LcdField("Descrição (opcional)", alt, { alt = it }, style = Type.mono(17.sp))
-                Hint("O que a imagem mostra. É lida pelo leitor de tela e aparece na lista de fichas.")
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                FieldLabel("Colocar em")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    fields.forEachIndexed { i, label -> Chip(label, field == i) { field = i } }
+            DialogTitle("Inserir imagem")
+            if (picked == null) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Key("Escolher da galeria", {
+                        gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }, Modifier.fillMaxWidth(), enabled = !busy)
+                    Key("Tirar foto", {
+                        val uri = cameraTarget(context)
+                        cameraUri = uri
+                        runCatching { camera.launch(uri) }.onFailure { error = "Nenhum app de câmera disponível." }
+                    }, Modifier.fillMaxWidth(), KeyVariant.OUTLINE, enabled = !busy)
+                    if (clip != null) Key("Colar imagem copiada", { take(clip) }, Modifier.fillMaxWidth(), KeyVariant.OUTLINE, enabled = !busy)
+                }
+                Hint(if (busy) "Preparando a imagem…" else "A imagem fica guardada no app, reduzida e comprimida, e entra no backup.")
+            } else {
+                CardImage(picked, alt, null, maxHeight = 180.dp)
+                Key("✂ Recortar / girar", { editing = true }, Modifier.fillMaxWidth(), KeyVariant.OUTLINE)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LcdField("Descrição (opcional)", alt, { alt = it }, style = Type.mono(17.sp))
+                    Hint("O que a imagem mostra. É lida pelo leitor de tela e aparece na lista de fichas.")
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FieldLabel("Colocar em")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        fields.forEachIndexed { i, label -> Chip(label, field == i) { field = i } }
+                    }
                 }
             }
-        }
-        error?.let { Hint(it) }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (picked != null) Key("Trocar", { file = null }, variant = KeyVariant.OUTLINE)
-            Key("Cancelar", onClose, Modifier.weight(1f), KeyVariant.OUTLINE)
-            Key("Inserir ▮", { if (picked != null) { onInsert(field, imageMarkdown(picked, alt)); onClose() } }, Modifier.weight(1f), enabled = picked != null)
+            error?.let { Hint(it) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (picked != null) Key("Trocar", { file = null }, variant = KeyVariant.OUTLINE)
+                Key("Cancelar", onClose, Modifier.weight(1f), KeyVariant.OUTLINE)
+                Key("Inserir ▮", { if (picked != null) { onInsert(field, imageMarkdown(picked, alt)); onClose() } }, Modifier.weight(1f), enabled = picked != null)
+            }
         }
     }
 }
