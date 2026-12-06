@@ -17,6 +17,18 @@ android {
         versionName = "1.0.0"
     }
 
+    // Chave fixa de debug, no repositório: sem ela cada máquina (e cada execução do CI) assina com uma chave nova,
+    // e o Android recusa instalar o APK novo por cima do antigo ("App não instalado"). Não é segredo: é a chave
+    // padrão de debug (senha "android") e só assina builds de teste.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
