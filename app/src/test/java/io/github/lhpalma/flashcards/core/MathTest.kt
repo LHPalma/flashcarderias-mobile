@@ -77,4 +77,15 @@ class MathTest {
     @Test fun previewCutsPlainTextAtASpace() {
         assertEquals("um dois…", mathPreview("um dois três quatro", 10))
     }
+
+    @Test fun punctuationAfterAFormulaStaysOnItsLine() {
+        val b = body(mathHtml(listOf("como \\(a/b\\), depende" to false), style))
+        assertTrue(b, b.startsWith("como <span class=\"nb\"><span class=\"tex\" data-display=\"false\">a/b</span>,</span> depende"))
+    }
+
+    @Test fun onlyPunctuationRightAfterTheFormulaIsGlued() {
+        val b = body(mathHtml(listOf("\\(x\\) e, \\[y\\]. fim" to false), style))
+        assertFalse(b, b.contains("e,</span>"))
+        assertFalse(b, b.contains("nb\"><div"))
+    }
 }

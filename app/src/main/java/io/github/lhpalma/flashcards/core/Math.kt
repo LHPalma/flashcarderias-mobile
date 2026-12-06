@@ -67,11 +67,24 @@ fun mathHtml(parts: List<Pair<String, Boolean>>, style: MathStyle, maskIsText: B
     }
     val text = full.toString()
     val body = StringBuilder()
+    var inlineAt = -1 // onde começa no body a última fórmula no meio da linha, se o trecho anterior foi ela
     for (p in mathParts(text)) {
         when (p) {
-            is MathPart.Plain -> runs(p.range, marked) { r, mark ->
-                val s = escapeHtml(text.substring(r)).replace("\n", "<br>")
-                body.append(if (mark) "<mark>$s</mark>" else s)
+            is MathPart.Plain -> {
+                var range = p.range
+                // Pontuação logo depois de uma fórmula fica na mesma linha que ela (sem vírgula sozinha no começo
+                // da linha seguinte): fórmula e pontuação vão juntas num trecho que não quebra.
+                val glued = text.substring(range).takeWhile { it in GLUED_PUNCTUATION }.length
+                if (inlineAt >= 0 && glued > 0 && (range.first until range.first + glued).none { marked[it] }) {
+                    body.insert(inlineAt, "<span class=\"nb\">")
+                    body.append(escapeHtml(text.substring(range.first, range.first + glued))).append("</span>")
+                    range = range.first + glued..range.last
+                }
+                inlineAt = -1
+                runs(range, marked) { r, mark ->
+                    val s = escapeHtml(text.substring(r)).replace("\n", "<br>")
+                    body.append(if (mark) "<mark>$s</mark>" else s)
+                }
             }
             is MathPart.Formula -> {
                 val tex = StringBuilder()
@@ -80,6 +93,7 @@ fun mathHtml(parts: List<Pair<String, Boolean>>, style: MathStyle, maskIsText: B
                     tex.append(if (!mark) s else "\\htmlClass{$MATH_MARK_CLASS}{${if (maskIsText) "\\text{${escapeTexText(s)}}" else s}}")
                 }
                 val tag = if (p.display) "div" else "span"
+                inlineAt = if (p.display) -1 else body.length
                 body.append("<$tag class=\"tex\" data-display=\"${p.display}\">${escapeHtml(tex.toString())}</$tag>")
             }
         }
@@ -96,6 +110,7 @@ fun mathHtml(parts: List<Pair<String, Boolean>>, style: MathStyle, maskIsText: B
         mark, .$MATH_MARK_CLASS { background: ${style.markBg}; color: ${style.markFg}; }
         .katex { font-size: 0.82em; }
         span.tex { display: inline-block; } /* a linha cresce para caber frações e índices */
+        .nb { white-space: nowrap; } /* fórmula e a pontuação logo depois dela */
         .$MATH_MARK_CLASS { display: inline-block; padding: 0.08em 0.12em; }
         .katex-display { margin: 0.3em 0; overflow-x: auto; overflow-y: hidden; }
         </style></head>
@@ -104,6 +119,9 @@ fun mathHtml(parts: List<Pair<String, Boolean>>, style: MathStyle, maskIsText: B
         </body></html>
     """.trimIndent()
 }
+
+/** Pontuação que fica grudada na fórmula antes dela, sem quebra de linha entre as duas. */
+private const val GLUED_PUNCTUATION = ",.;:!?)]}…"
 
 /** Percorre [range] em blocos com o mesmo destaque. */
 private inline fun runs(range: IntRange, marked: List<Boolean>, f: (IntRange, Boolean) -> Unit) {
