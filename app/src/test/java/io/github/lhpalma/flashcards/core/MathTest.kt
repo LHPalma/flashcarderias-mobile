@@ -63,4 +63,18 @@ class MathTest {
     @Test fun newlinesBecomeBreaks() {
         assertTrue(body(mathHtml(listOf("a\nb \\(x\\)" to false), style)).startsWith("a<br>b "))
     }
+
+    @Test fun previewKeepsShortTextAsIs() {
+        assertEquals("a \\(x^2\\) b", mathPreview("a  \\(x^2\\)\n b", 50))
+    }
+
+    @Test fun previewNeverCutsAFormula() {
+        val t = "o grau é \\(\\frac{1}{n}\\sum_v d(v) = \\frac{2m}{n}\\) e mais texto"
+        assertEquals("o grau é…", mathPreview(t, 20))
+        assertEquals("o grau é \\(\\frac{1}{n}\\sum_v d(v) = \\frac{2m}{n}\\) e mais…", mathPreview(t, 60))
+    }
+
+    @Test fun previewCutsPlainTextAtASpace() {
+        assertEquals("um dois…", mathPreview("um dois três quatro", 10))
+    }
 }

@@ -3,10 +3,12 @@ package io.github.lhpalma.flashcards.ui.screens
 import androidx.compose.runtime.rememberCoroutineScope
 import io.github.lhpalma.flashcards.writeDeck
 import io.github.lhpalma.flashcards.readDeckText
+import io.github.lhpalma.flashcards.ui.components.MathText
 import io.github.lhpalma.flashcards.ui.components.RichText
 import io.github.lhpalma.flashcards.core.hasImage
 import io.github.lhpalma.flashcards.core.hasMedia
 import io.github.lhpalma.flashcards.core.labelMedia
+import io.github.lhpalma.flashcards.core.mathPreview
 import android.app.DatePickerDialog
 import android.net.Uri
 import androidx.compose.ui.platform.LocalContext
@@ -46,7 +48,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -472,8 +473,11 @@ private fun CardRow(n: Int, c: Card, note: Note?, now: Long, fsrs: Boolean, unkn
             style = Type.mono(11.sp, 0.14.em),
             color = lcd.muted,
         )
-        Text(labelMedia(c.front), style = Type.lcd(24.sp))
-        Text("> ${labelMedia(c.back)}", style = Type.mono(14.sp), maxLines = 3, overflow = TextOverflow.Ellipsis)
+        // Fórmulas desenhadas pelo KaTeX também na lista (sem fórmula, o MathText é um Text comum).
+        val front = remember(c.front) { mathPreview(labelMedia(c.front), 220) }
+        val back = remember(c.back) { mathPreview(labelMedia(c.back), 140) }
+        MathText(listOf(front to false), Type.lcd(24.sp))
+        MathText(listOf("> $back" to false), Type.mono(14.sp))
     }
 }
 

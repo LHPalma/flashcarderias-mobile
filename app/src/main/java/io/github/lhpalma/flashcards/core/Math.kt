@@ -137,3 +137,28 @@ private fun escapeTexText(s: String): String = buildString {
         else -> append(c)
     }
 }
+
+/**
+ * O começo do texto, com até uns [max] caracteres e "…" no fim se cortou, para a prévia na lista de fichas. Nunca
+ * corta uma fórmula ao meio (ela entra inteira ou fica de fora), para o KaTeX ainda conseguir desenhar.
+ */
+fun mathPreview(text: String, max: Int): String {
+    val t = text.replace(Regex("\\s+"), " ").trim()
+    if (t.length <= max) return t
+    val out = StringBuilder()
+    for (p in mathParts(t)) {
+        val left = max - out.length
+        if (left <= 0) break
+        val raw = when (p) {
+            is MathPart.Plain -> t.substring(p.range)
+            is MathPart.Formula -> t.substring(p.range.first - 2, p.range.last + 3)
+        }
+        if (raw.length <= left) out.append(raw)
+        else {
+            // Uma fórmula que não cabe fica de fora; texto comum é cortado no último espaço que cabe.
+            if (p is MathPart.Plain) out.append(raw.take(left).substringBeforeLast(' ', raw.take(left)))
+            break
+        }
+    }
+    return out.toString().trimEnd() + "…"
+}
