@@ -262,10 +262,19 @@ fun Seg(value: Any, digits: Int = 2, size: TextUnit = 50.sp, onPanel: Boolean = 
 
 /** Barra de 10 segmentos (progresso, meta). */
 @Composable
-fun SegBar(lit: Int, on: Color, off: Color, modifier: Modifier = Modifier, height: Dp = 10.dp, count: Int = 10) {
+fun SegBar(
+    lit: Int,
+    on: Color,
+    off: Color,
+    modifier: Modifier = Modifier,
+    height: Dp = 10.dp,
+    count: Int = 10,
+    partial: Int = 0, // segmentos depois dos acesos, até este, em [partialColor] (progresso parcial)
+    partialColor: Color = on,
+) {
     Row(modifier.clearAndSetSemantics { }, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
         repeat(count) { i ->
-            Box(Modifier.weight(1f).height(height).background(if (i < lit) on else off))
+            Box(Modifier.weight(1f).height(height).background(if (i < lit) on else if (i < partial) partialColor else off))
         }
     }
 }
