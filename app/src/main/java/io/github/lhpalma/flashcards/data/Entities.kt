@@ -137,6 +137,26 @@ data class ReviewLog(
     val unknown: Boolean = false,
 )
 
+/**
+ * Demonstração em passagens ([io.github.lhpalma.flashcards.core.parseProof]). Fica no deck, mas fora da fila de fichas.
+ * [position] e [missed] são a tentativa em andamento (para continuar de onde parou); [doneAt] e [lastMissed], o
+ * resultado da última vez que foi até o fim.
+ */
+@Serializable
+@Entity(tableName = "proofs", indices = [Index("deckId")])
+data class Proof(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val deckId: Long,
+    val source: String,
+    val createdAt: Long,
+    @ColumnInfo(defaultValue = "0") val position: Int = 0,
+    @ColumnInfo(defaultValue = "") val missed: String = "",
+    val doneAt: Long? = null,
+    @ColumnInfo(defaultValue = "") val lastMissed: String = "",
+    /** Quantas vezes foi até o fim (também muda a ordem das alternativas). */
+    @ColumnInfo(defaultValue = "0") val runs: Int = 0,
+)
+
 /** Chave/valor (configurações, estado do backup), com o valor em JSON. */
 @Entity(tableName = "meta")
 data class MetaRow(@PrimaryKey val key: String, val value: String)
@@ -188,4 +208,6 @@ data class Backup(
     val settings: Settings = Settings(),
     /** Notas (lacunas, invertidas). O app web ignora este campo e estuda as fichas normalmente. */
     val notes: List<Note> = emptyList(),
+    /** Demonstrações em passagens. O app web ignora este campo. */
+    val proofs: List<Proof> = emptyList(),
 )

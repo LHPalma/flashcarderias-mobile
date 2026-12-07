@@ -14,6 +14,10 @@ import io.github.lhpalma.flashcards.core.hasCloze
 import io.github.lhpalma.flashcards.core.normalizeCloze
 import io.github.lhpalma.flashcards.core.noteFaces
 import io.github.lhpalma.flashcards.core.ParsedCard
+import io.github.lhpalma.flashcards.core.ProofParse
+import io.github.lhpalma.flashcards.core.parseProof
+import io.github.lhpalma.flashcards.core.parseMissed
+import io.github.lhpalma.flashcards.core.formatMissed
 import io.github.lhpalma.flashcards.core.SNOOZE_DAYS
 import io.github.lhpalma.flashcards.core.Memory
 import io.github.lhpalma.flashcards.core.capForExam
@@ -217,6 +221,7 @@ class Repository(private val db: AppDatabase) {
     suspend fun deleteDeck(id: Long) = db.withTransaction {
         dao.deleteCardsOfDeck(id)
         dao.deleteNotesOfDeck(id)
+        dao.deleteProofsOfDeck(id)
         dao.deleteReviewsOfDeck(id)
         dao.deleteDeck(id)
     }
@@ -369,6 +374,50 @@ class Repository(private val db: AppDatabase) {
 
     suspend fun cardsOfDeck(deckId: Long) = dao.cardsOfDeck(deckId)
 
+    /* ---------- demonstrações ---------- */
+
+    fun observeProofsOfDeck(deckId: Long) = dao.observeProofsOfDeck(deckId)
+
+    fun observeProof(id: Long) = dao.observeProof(id)
+
+    /**
+     * Cria ([id] nulo) ou edita uma demonstração. Mudar o texto descarta a tentativa em andamento e o último
+     * resultado, que se referiam às passagens antigas.
+     */
+    suspend fun saveProof(deckId: Long, id: Long?, source: String): Long = db.withTransaction {
+        val old = id?.let { dao.proof(it) }
+        when {
+            old == null -> dao.insertProof(Proof(deckId = deckId, source = source, createdAt = System.currentTimeMillis()))
+            old.source == source -> old.id
+            else -> old.id.also { dao.updateProof(old.copy(source = source, position = 0, missed = "", doneAt = null, lastMissed = "")) }
+        }
+    }
+
+    suspend fun deleteProof(id: Long) = dao.deleteProof(id)
+
+    /**
+     * Registra a escolha na passagem [step] da tentativa [run]. Errar mantém a posição e marca a passagem; acertar a
+     * última fecha a tentativa. Uma escolha atrasada (toque duplo), de uma passagem que já passou, não muda nada.
+     * Devolve as passagens erradas quando a tentativa termina; nulo enquanto ela continua.
+     */
+    suspend fun answerProof(id: Long, run: Int, step: Int, correct: Boolean, now: Long = System.currentTimeMillis()): Set<Int>? =
+        db.withTransaction {
+            val proof = dao.proof(id) ?: return@withTransaction null
+            val steps = (parseProof(proof.source) as? ProofParse.Ok)?.proof?.steps ?: return@withTransaction null
+            if (proof.runs != run || proof.position != step) return@withTransaction null
+            val missed = parseMissed(proof.missed)
+            when {
+                !correct -> dao.updateProof(proof.copy(missed = formatMissed(missed + step))).let { null }
+                step + 1 < steps.size -> dao.updateProof(proof.copy(position = step + 1)).let { null }
+                else -> {
+                    dao.updateProof(
+                        proof.copy(position = 0, missed = "", doneAt = now, lastMissed = formatMissed(missed), runs = proof.runs + 1),
+                    )
+                    missed
+                }
+            }
+        }
+
     /* ---------- fila de estudo ---------- */
 
     /** Quantos cartões novos já foram iniciados hoje (para respeitar o limite diário). */
@@ -507,7 +556,8 @@ class Repository(private val db: AppDatabase) {
 
     /** Imagens usadas por alguma ficha ou nota. */
     suspend fun usedMedia(): Set<String> = (dao.allCards().flatMap { listOf(it.front, it.back, it.explanation) } +
-        dao.allNotes().flatMap { listOf(it.front, it.back, it.explanation) }).flatMapTo(mutableSetOf()) { imageRefs(it) }
+        dao.allNotes().flatMap { listOf(it.front, it.back, it.explanation) } +
+        dao.allProofs().map { it.source }).flatMapTo(mutableSetOf()) { imageRefs(it) }
 
     /* ---------- backup ---------- */
 
@@ -521,6 +571,7 @@ class Repository(private val db: AppDatabase) {
             reviews = dao.allReviews(),
             settings = settings(),
             notes = dao.allNotes(),
+            proofs = dao.allProofs(),
         )
     }
 
@@ -543,6 +594,8 @@ class Repository(private val db: AppDatabase) {
         dao.clearCards()
         dao.clearReviews()
         dao.clearNotes()
+        dao.clearProofs()
+        dao.insertProofs(b.proofs)
         dao.insertGroups(b.groups ?: emptyList())
         dao.insertNotes(b.notes)
         dao.insertDecks(b.decks)

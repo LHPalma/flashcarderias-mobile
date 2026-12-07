@@ -23,8 +23,8 @@ class Converters {
 }
 
 @Database(
-    entities = [Deck::class, Group::class, Card::class, ReviewLog::class, MetaRow::class, Note::class],
-    version = 10,
+    entities = [Deck::class, Group::class, Card::class, ReviewLog::class, MetaRow::class, Note::class, Proof::class],
+    version = 11,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -107,9 +107,22 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v11: demonstrações em passagens, numa tabela própria. */
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `proofs` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `deckId` INTEGER NOT NULL, " +
+                        "`source` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `position` INTEGER NOT NULL DEFAULT 0, " +
+                        "`missed` TEXT NOT NULL DEFAULT '', `doneAt` INTEGER, `lastMissed` TEXT NOT NULL DEFAULT '', " +
+                        "`runs` INTEGER NOT NULL DEFAULT 0)",
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_proofs_deckId` ON `proofs` (`deckId`)")
+            }
+        }
+
         val MIGRATIONS = arrayOf(
             MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
-            MIGRATION_9_10,
+            MIGRATION_9_10, MIGRATION_10_11,
         )
 
         fun open(context: Context): AppDatabase =

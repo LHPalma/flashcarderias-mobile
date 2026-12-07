@@ -162,6 +162,9 @@ class DeckViewModel(private val app: FlashcardsApp, private val deckId: Long) : 
         }
     }
 
+    val proofs = repo.observeProofsOfDeck(deckId).map { it.size }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
     fun delete(card: Card, note: Note?) = viewModelScope.launch {
         if (note != null) repo.deleteNote(note.id) else repo.deleteCard(card.id)
     }
@@ -219,10 +222,12 @@ fun DeckScreen(
     generate: () -> Unit = {},
     generated: Int = 0,
     onGeneratedShown: () -> Unit = {},
+    openProofs: () -> Unit = {},
 ) {
     val vm = appViewModel(key = "deck-$deckId") { DeckViewModel(it, deckId) }
     val ui by vm.ui.collectAsStateWithLifecycle()
     val status by vm.status.collectAsStateWithLifecycle()
+    val proofs by vm.proofs.collectAsStateWithLifecycle()
     androidx.compose.runtime.LaunchedEffect(generated) {
         if (generated > 0) {
             vm.status.value = if (generated == 1) "1 ficha gerada com IA entrou no deck." else "$generated fichas geradas com IA entraram no deck."
@@ -318,6 +323,12 @@ fun DeckScreen(
                     if (all.isNotEmpty()) Key("Estudo personalizado", { customStudy = true }, Modifier.weight(1f), KeyVariant.OUTLINE, compact = true)
                     Key("Gerar com IA", generate, Modifier.weight(1f), KeyVariant.OUTLINE, compact = true)
                 }
+            }
+            item(key = "proofs") {
+                Key(
+                    if (proofs > 0) "Demonstrações · $proofs" else "Demonstrações",
+                    openProofs, Modifier.fillMaxWidth(), KeyVariant.OUTLINE, compact = true,
+                )
             }
             deck.examDate?.let { exam ->
                 item(key = "exam") { ExamPanel(exam, all, now, onRemove = { vm.setExamDate(null) }) }
