@@ -113,6 +113,8 @@ data class Note(
     val tags: List<String> = emptyList(),
     val reverse: Boolean = false,
     val createdAt: Long,
+    /** Regiões escondidas da oclusão de imagem ([io.github.lhpalma.flashcards.core.Occlusion], em JSON); vazio nos outros tipos. */
+    @ColumnInfo(defaultValue = "") val masks: String = "",
 )
 
 @Serializable

@@ -1,5 +1,14 @@
 package io.github.lhpalma.flashcards.ui.screens
 
+import androidx.compose.runtime.rememberCoroutineScope
+import io.github.lhpalma.flashcards.writeDeck
+import io.github.lhpalma.flashcards.readDeckText
+import io.github.lhpalma.flashcards.ui.components.MathText
+import io.github.lhpalma.flashcards.ui.components.RichText
+import io.github.lhpalma.flashcards.core.hasImage
+import io.github.lhpalma.flashcards.core.hasMedia
+import io.github.lhpalma.flashcards.core.labelMedia
+import io.github.lhpalma.flashcards.core.mathPreview
 import android.app.DatePickerDialog
 import android.net.Uri
 import androidx.compose.ui.platform.LocalContext
@@ -39,7 +48,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -61,6 +69,7 @@ import io.github.lhpalma.flashcards.core.daysUntil
 import io.github.lhpalma.flashcards.core.startOfDay
 import io.github.lhpalma.flashcards.core.weekdayIndex
 import io.github.lhpalma.flashcards.core.NoteType
+import io.github.lhpalma.flashcards.core.Occlusion
 import io.github.lhpalma.flashcards.core.clozeNumbers
 import io.github.lhpalma.flashcards.core.normalizeCloze
 import io.github.lhpalma.flashcards.core.clozeRender
@@ -102,7 +111,6 @@ import io.github.lhpalma.flashcards.ui.components.Seg
 import io.github.lhpalma.flashcards.ui.components.Page
 import io.github.lhpalma.flashcards.ui.components.up
 import io.github.lhpalma.flashcards.ui.theme.LocalLcd
-import io.github.lhpalma.flashcards.ui.components.MathText
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material3.LocalContentColor
 import io.github.lhpalma.flashcards.ui.theme.Type
@@ -142,13 +150,14 @@ class DeckViewModel(private val app: FlashcardsApp, private val deckId: Long) : 
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DeckUi())
 
     /**
-     * Salva o que veio do editor. Nota existente: edita a nota (e as fichas dela). Lacunas ou "invertida" numa ficha
+     * Salva o que veio do editor. Nota existente: edita a nota (e as fichas dela). Lacunas, oclusão ou "invertida" numa ficha
      * nova ou avulsa: cria a nota (a ficha avulsa vira a primeira ficha dela). O resto é uma ficha avulsa comum.
      */
     fun save(card: Card?, note: Note?, d: NoteDraft) = viewModelScope.launch {
         when {
-            note != null -> repo.saveNote(deckId, note, note.type, d.front, d.back, d.explanation, d.tags, d.reverse)
-            d.type == NoteType.CLOZE || d.reverse -> repo.saveNote(deckId, null, d.type, d.front, d.back, d.explanation, d.tags, d.reverse, fromCard = card)
+            note != null -> repo.saveNote(deckId, note, note.type, d.front, d.back, d.explanation, d.tags, d.reverse, masks = d.masks)
+            d.type != NoteType.BASIC || d.reverse ->
+                repo.saveNote(deckId, null, d.type, d.front, d.back, d.explanation, d.tags, d.reverse, fromCard = card, masks = d.masks)
             else -> repo.saveCard(deckId, card, d.front, d.back, d.tags, d.explanation)
         }
     }
@@ -163,7 +172,7 @@ class DeckViewModel(private val app: FlashcardsApp, private val deckId: Long) : 
 
     fun importTxt(uri: Uri) = viewModelScope.launch {
         val name = app.files.displayName(uri)
-        val parsed = runCatching { parseAnki(app.files.readText(uri)) }.getOrNull()
+        val parsed = runCatching { parseAnki(app.readDeckText(uri)) }.getOrNull()
         if (parsed == null || parsed.cards.isEmpty()) {
             status.value = "Não encontrei fichas em $name."
             return@launch
@@ -173,13 +182,16 @@ class DeckViewModel(private val app: FlashcardsApp, private val deckId: Long) : 
         status.value = "$n fichas novas de $name${if (skipped > 0) " ($skipped já existiam)" else ""}."
     }
 
-    /** Exporta no formato do Anki, com o caminho de grupos ("Livros::Meu Livro"). */
-    fun exportTxt(uri: Uri) = viewModelScope.launch {
+    /** O deck tem imagem? Então exporta em `.zip`, com as imagens. */
+    suspend fun exportsZip(): Boolean = repo.ankiRows(deckId).any { hasImage(it.front + it.back + it.explanation) }
+
+    /** Exporta no formato do Anki, com o caminho de grupos ("Livros::Meu Livro"); com [zip], junto com as imagens. */
+    fun exportTxt(uri: Uri, zip: Boolean) = viewModelScope.launch {
         val s = ui.value
         val deck = s.deck ?: return@launch
         val path = groupPath(s.groups, deck.groupId) + deck.name
         status.value = try {
-            app.files.writeText(uri, toAnki(path.joinToString("::"), repo.ankiRows(deckId)))
+            app.writeDeck(uri, "${slug(deck.name)}.txt", toAnki(path.joinToString("::"), repo.ankiRows(deckId)), zip)
             "Deck exportado."
         } catch (e: Exception) {
             "Não consegui salvar o arquivo."
@@ -386,6 +398,7 @@ fun DeckScreen(
             onExamDate = vm::setExamDate,
             onImport = vm::importTxt,
             onExport = vm::exportTxt,
+            exportsZip = vm::exportsZip,
             onDelete = { vm.deleteDeck(onBack) },
             onClose = { menu = false },
         )
@@ -447,6 +460,7 @@ private fun CardRow(n: Int, c: Card, note: Note?, now: Long, fsrs: Boolean, unkn
                 append("#${pad(n, 3)} · ${stateLabel(c, now)}")
                 when {
                     note?.type == NoteType.CLOZE -> append(" · LACUNA ${c.ord}")
+                    note?.type == NoteType.OCCLUSION -> append(" · OCLUSÃO ${c.ord}")
                     note != null && c.ord == 1 -> append(" · INVERTIDA")
                 }
                 if (fsrs) recallChance(c.srs, now)?.let { append(" · LEMBRA ${Math.round(it * 100)}%") }
@@ -459,8 +473,11 @@ private fun CardRow(n: Int, c: Card, note: Note?, now: Long, fsrs: Boolean, unkn
             style = Type.mono(11.sp, 0.14.em),
             color = lcd.muted,
         )
-        Text(c.front, style = Type.lcd(24.sp))
-        Text("> ${c.back}", style = Type.mono(14.sp), maxLines = 3, overflow = TextOverflow.Ellipsis)
+        // Fórmulas desenhadas pelo KaTeX também na lista (sem fórmula, o MathText é um Text comum).
+        val front = remember(c.front) { mathPreview(labelMedia(c.front), 220) }
+        val back = remember(c.back) { mathPreview(labelMedia(c.back), 140) }
+        MathText(listOf(front to false), Type.lcd(24.sp))
+        MathText(listOf("> $back" to false), Type.mono(14.sp))
     }
 }
 
@@ -472,11 +489,14 @@ data class NoteDraft(
     val explanation: String,
     val tags: List<String>,
     val reverse: Boolean,
+    /** Regiões da oclusão de imagem ([Occlusion] em JSON); vazio nos outros tipos. */
+    val masks: String = "",
 )
 
 /**
  * Editor de fichas e notas. Uma ficha nova pode ser "frente e verso" (com a opção de criar também a invertida) ou
- * "lacunas" (cada trecho escondido vira uma ficha). Ao editar uma ficha que veio de uma nota, edita a nota inteira.
+ * "lacunas" (cada trecho escondido vira uma ficha) ou "oclusão" (regiões escondidas numa imagem, cada grupo vira uma
+ * ficha). Ao editar uma ficha que veio de uma nota, edita a nota inteira.
  * [noteCards]: quantas fichas a nota tem hoje (para o aviso de exclusão).
  */
 @Composable
@@ -484,26 +504,37 @@ private fun NoteEditor(card: Card?, note: Note?, noteCards: Int, onSave: (NoteDr
     var type by remember { mutableStateOf(note?.type ?: NoteType.BASIC) }
     var front by remember { mutableStateOf(note?.takeIf { it.type == NoteType.BASIC }?.front ?: card?.front ?: "") }
     var clozeText by remember { mutableStateOf(TextFieldValue(note?.takeIf { it.type == NoteType.CLOZE }?.front ?: "")) }
+    var occImage by remember { mutableStateOf(note?.takeIf { it.type == NoteType.OCCLUSION }?.front ?: "") }
+    var occlusion by remember { mutableStateOf(Occlusion.parse(note?.masks ?: "")) }
+    var pickOccImage by remember { mutableStateOf(false) }
     var back by remember { mutableStateOf(note?.back ?: card?.back ?: "") }
     var reverse by remember { mutableStateOf(note?.reverse ?: false) }
     var explanation by remember { mutableStateOf(note?.explanation ?: card?.explanation ?: "") }
     var tags by remember { mutableStateOf((note?.tags ?: card?.tags)?.joinToString(" ") ?: "") }
     var confirm by remember { mutableStateOf(false) }
+    var addImage by remember { mutableStateOf(false) }
+    var addDiagram by remember { mutableStateOf(false) }
     val holes = remember(clozeText.text) { clozeNumbers(normalizeCloze(clozeText.text)).size }
     val valid = when (type) {
         NoteType.BASIC -> front.isNotBlank() && back.isNotBlank()
         NoteType.CLOZE -> holes > 0
+        NoteType.OCCLUSION -> firstImage(occImage) != null && occlusion.masks.isNotEmpty()
     }
     val save = {
         if (valid) {
             onSave(
                 NoteDraft(
                     type = type,
-                    front = (if (type == NoteType.CLOZE) clozeText.text else front).trim(),
+                    front = when (type) {
+                        NoteType.CLOZE -> clozeText.text
+                        NoteType.OCCLUSION -> occImage
+                        NoteType.BASIC -> front
+                    }.trim(),
                     back = back.trim(),
                     explanation = explanation.trim(),
                     tags = tags.trim().split(Regex("\\s+")).filter { it.isNotEmpty() },
                     reverse = reverse,
+                    masks = if (type == NoteType.OCCLUSION) occlusion.toJson() else "",
                 ),
             )
             onClose()
@@ -513,6 +544,7 @@ private fun NoteEditor(card: Card?, note: Note?, noteCards: Int, onSave: (NoteDr
         DialogTitle(
             when {
                 note?.type == NoteType.CLOZE -> "Editar lacunas"
+                note?.type == NoteType.OCCLUSION -> "Editar oclusão"
                 card != null -> "Editar ficha"
                 else -> "Nova ficha"
             },
@@ -522,6 +554,7 @@ private fun NoteEditor(card: Card?, note: Note?, noteCards: Int, onSave: (NoteDr
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Choice("Frente e verso", type == NoteType.BASIC, { type = NoteType.BASIC }, Modifier.weight(1f))
                 Choice("Lacunas", type == NoteType.CLOZE, { type = NoteType.CLOZE }, Modifier.weight(1f))
+                Choice("Oclusão", type == NoteType.OCCLUSION, { type = NoteType.OCCLUSION }, Modifier.weight(1f))
             }
         }
         if (type == NoteType.BASIC) {
@@ -534,7 +567,7 @@ private fun NoteEditor(card: Card?, note: Note?, noteCards: Int, onSave: (NoteDr
                     else "Ligue para estudar também o caminho contrário (por exemplo, português → inglês).",
                 )
             }
-        } else {
+        } else if (type == NoteType.CLOZE) {
             LcdValueField("Texto", clozeText, { clozeText = it }, autoFocus = card == null)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Key("[...] Esconder trecho", {
@@ -545,14 +578,24 @@ private fun NoteEditor(card: Card?, note: Note?, noteCards: Int, onSave: (NoteDr
             }
             Hint("Selecione um trecho e toque em Esconder, ou escreva {{assim}}. Cada lacuna vira uma ficha; {{c1::...}} em dois lugares vira uma ficha só.")
             LcdField("Extra (opcional)", back, { back = it }, singleLine = false, minLines = 2, style = Type.mono(16.sp))
+        } else {
+            OcclusionEditor(occImage, occlusion, { occlusion = it }, onPickImage = { pickOccImage = true })
+            LcdField("Extra (opcional)", back, { back = it }, singleLine = false, minLines = 2, style = Type.mono(16.sp))
         }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             LcdField("Explicação / por quê (opcional)", explanation, { explanation = it }, singleLine = false, minLines = 2, style = Type.mono(16.sp))
             Hint("Raciocínio, fonte ou exemplo. Aparece depois da resposta.")
         }
-        MathPreview(
-            if (type == NoteType.CLOZE) listOf(clozeRender(normalizeCloze(clozeText.text), 0, reveal = true), listOf(back to false))
-            else listOf(listOf(front to false), listOf(back to false)),
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Key("▣ Imagem", { addImage = true }, Modifier.weight(1f), KeyVariant.OUTLINE)
+            Key("◇ Diagrama", { addDiagram = true }, Modifier.weight(1f), KeyVariant.OUTLINE)
+        }
+        Preview(
+            when (type) {
+                NoteType.CLOZE -> listOf(clozeRender(normalizeCloze(clozeText.text), 0, reveal = true), listOf(back to false))
+                NoteType.OCCLUSION -> listOf(listOf(back to false))
+                NoteType.BASIC -> listOf(listOf(front to false), listOf(back to false))
+            },
             explanation,
         )
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -565,6 +608,30 @@ private fun NoteEditor(card: Card?, note: Note?, noteCards: Int, onSave: (NoteDr
             Key("Salvar ▮", save, Modifier.weight(1f), enabled = valid)
         }
     }
+    val fields = when (type) {
+        NoteType.CLOZE -> listOf("Texto", "Extra", "Explicação")
+        NoteType.OCCLUSION -> listOf("Extra", "Explicação") // a imagem da oclusão se escolhe no editor dela
+        NoteType.BASIC -> listOf("Frente", "Verso", "Explicação")
+    }
+    val firstField = if (type == NoteType.OCCLUSION) 1 else 0
+    fun insert(field: Int, md: String) {
+        when {
+            field == 2 -> explanation = appendBlock(explanation, md)
+            field == 1 -> back = appendBlock(back, md)
+            type == NoteType.CLOZE -> {
+                // No texto das lacunas, a imagem ou o diagrama entra onde está o cursor (pode ficar dentro de uma lacuna).
+                val t = clozeText.text
+                val at = clozeText.selection.max.coerceIn(0, t.length)
+                val before = t.substring(0, at).let { if (it.isEmpty() || it.endsWith("\n")) it else it + "\n" }
+                val after = t.substring(at).let { if (it.isEmpty() || it.startsWith("\n")) it else "\n" + it }
+                clozeText = TextFieldValue(before + md + after, TextRange(before.length + md.length))
+            }
+            else -> front = appendBlock(front, md)
+        }
+    }
+    if (addImage) ImageDialog(fields, onInsert = { f, md -> insert(f + firstField, md) }, onClose = { addImage = false })
+    if (addDiagram) DiagramDialog(fields, onInsert = { f, md -> insert(f + firstField, md) }, onClose = { addDiagram = false })
+    if (pickOccImage) ImageDialog(listOf("Imagem"), onInsert = { _, md -> occImage = md }, onClose = { pickOccImage = false })
     if (confirm) {
         ConfirmDialog(
             if (note != null) "Excluir nota" else "Excluir ficha",
@@ -620,14 +687,17 @@ private fun DeckMenu(
     onTypeAnswer: (Boolean) -> Unit,
     onExamDate: (Long?) -> Unit,
     onImport: (Uri) -> Unit,
-    onExport: (Uri) -> Unit,
+    onExport: (Uri, Boolean) -> Unit,
+    exportsZip: suspend () -> Boolean,
     onDelete: () -> Unit,
     onClose: () -> Unit,
 ) {
     var name by remember { mutableStateOf(deck.name) }
     var confirm by remember { mutableStateOf(false) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) { onImport(uri); onClose() } }
-    val create = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri -> if (uri != null) onExport(uri) }
+    val create = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri -> if (uri != null) onExport(uri, false) }
+    val createZip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri -> if (uri != null) onExport(uri, true) }
+    val scope = rememberCoroutineScope()
     val rename = { if (name.isNotBlank()) { onRename(name); onClose() } }
 
     LcdDialog(onClose) {
@@ -672,9 +742,12 @@ private fun DeckMenu(
             Hint("Até a prova, os intervalos ficam mais curtos para tudo ser revisto antes dela, e as novas são distribuídas pelos dias que faltam.")
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Key("Importar .txt", { pick.launch(TXT_TYPES) }, Modifier.weight(1f), KeyVariant.OUTLINE)
-            Key("Exportar .txt", { create.launch("${slug(deck.name)}.txt") }, Modifier.weight(1f), KeyVariant.OUTLINE)
+            Key("Importar", { pick.launch(TXT_TYPES) }, Modifier.weight(1f), KeyVariant.OUTLINE)
+            Key("Exportar", {
+                scope.launch { if (exportsZip()) createZip.launch("${slug(deck.name)}.zip") else create.launch("${slug(deck.name)}.txt") }
+            }, Modifier.weight(1f), KeyVariant.OUTLINE)
         }
+        Hint("Formato .txt do Anki. Com imagens, o deck vai num .zip com elas.")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Key("Excluir deck", { confirm = true }, variant = KeyVariant.OUTLINE)
             Key("Fechar", onClose, Modifier.weight(1f))
@@ -689,14 +762,14 @@ private fun DeckMenu(
 }
 
 /**
- * Prévia das fórmulas LaTeX enquanto se escreve: só aparece quando algum campo tem `\( … \)` ou `\[ … \]`, e mostra
+ * Prévia enquanto se escreve: só aparece quando algum campo tem fórmula (`\( … \)` ou `\[ … \]`) ou imagem, e mostra
  * os campos como vão aparecer no estudo (no cloze, com as lacunas preenchidas).
  */
 @Composable
-private fun MathPreview(fields: List<List<Pair<String, Boolean>>>, explanation: String) {
+private fun Preview(fields: List<List<Pair<String, Boolean>>>, explanation: String) {
     val all = fields + listOf(listOf(explanation to false))
     val shown = all.filter { f -> f.joinToString("") { it.first }.isNotBlank() }
-    if (shown.none { f -> hasMath(f.joinToString("") { it.first }) }) return
+    if (shown.none { f -> f.joinToString("") { it.first }.let { hasMath(it) || hasMedia(it) } }) return
     val lcd = LocalLcd.current
     Column(
         Modifier
@@ -706,8 +779,8 @@ private fun MathPreview(fields: List<List<Pair<String, Boolean>>>, explanation: 
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         CompositionLocalProvider(LocalContentColor provides lcd.pt) {
-            Text("PRÉVIA DAS FÓRMULAS", style = Type.mono(11.sp, 0.16.em), color = lcd.pm)
-            for (f in shown) MathText(f, Type.lcd(22.sp).copy(lineHeight = 24.sp))
+            Text("PRÉVIA", style = Type.mono(11.sp, 0.16.em), color = lcd.pm)
+            for (f in shown) RichText(f, Type.lcd(22.sp).copy(lineHeight = 24.sp), imageHeight = 140.dp)
         }
     }
 }

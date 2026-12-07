@@ -1,5 +1,9 @@
 package io.github.lhpalma.flashcards.ui.screens
 
+import io.github.lhpalma.flashcards.ui.components.OcclusionImage
+import io.github.lhpalma.flashcards.ui.components.RichText
+import io.github.lhpalma.flashcards.core.stripMedia
+import io.github.lhpalma.flashcards.core.labelMedia
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -66,12 +70,14 @@ import io.github.lhpalma.flashcards.core.GRADE_LABEL
 import io.github.lhpalma.flashcards.core.Grade
 import io.github.lhpalma.flashcards.core.LearningMode
 import io.github.lhpalma.flashcards.core.MIN
+import io.github.lhpalma.flashcards.core.studyProgress
 import io.github.lhpalma.flashcards.core.AnswerCheck
 import io.github.lhpalma.flashcards.core.DiffKind
 import io.github.lhpalma.flashcards.core.Next
 import io.github.lhpalma.flashcards.core.SchedulerConfig
 import io.github.lhpalma.flashcards.core.answerDuration
 import io.github.lhpalma.flashcards.core.NoteType
+import io.github.lhpalma.flashcards.core.Occlusion
 import io.github.lhpalma.flashcards.core.clozeAnswer
 import io.github.lhpalma.flashcards.core.clozeRender
 import io.github.lhpalma.flashcards.core.compareAnswer
@@ -122,6 +128,7 @@ data class StudyUi(
     val cards: Map<Long, Card> = emptyMap(),
     val total: Int = 0,
     val finished: Int = 0,
+    val seen: Set<Long> = emptySet(), // fichas já respondidas pelo menos uma vez nesta sessão (para o contador)
     val tally: Map<Grade, Int> = GRADES.associateWith { 0 },
     val missed: List<Long> = emptyList(),
     val flipped: Boolean = false,
@@ -296,7 +303,7 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
         if (s.ai == ExplainState.Busy) return
         ui.update { it.copy(ai = ExplainState.Busy) }
         viewModelScope.launch {
-            val out = app.explainer.explain(key, card.front, card.back, s.deckNames[card.deckId], card.tags)
+            val out = app.explainer.explain(key, labelMedia(card.front, keepDiagrams = true), labelMedia(card.back, keepDiagrams = true), s.deckNames[card.deckId], card.tags)
             val state = when (out) {
                 is Explainer.Outcome.Text -> ExplainState.Done(out.text)
                 is Explainer.Outcome.Failed -> ExplainState.Failed(out.message)
@@ -359,6 +366,7 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
                         cards = s.cards + (updated.id to updated),
                         queue = if (again) rest + updated.id else rest,
                         finished = s.finished + if (again) 0 else 1,
+                        seen = s.seen + updated.id,
                         tally = s.tally + (g to (s.tally.getValue(g) + 1)),
                         missed = if (g == 1 && updated.id !in s.missed) s.missed + updated.id else s.missed,
                         flipped = false,
@@ -386,7 +394,7 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
         change {
             it.copy(
                 queue = practiceAll.map { c -> c.id }, cards = practiceAll.associateBy { c -> c.id }, total = practiceAll.size,
-                finished = 0, tally = GRADES.associateWith { 0 }, missed = emptyList(), flipped = false, typed = "",
+                finished = 0, seen = emptySet(), tally = GRADES.associateWith { 0 }, missed = emptyList(), flipped = false, typed = "",
                 learning = false, ai = ExplainState.Idle, editing = null, doneBefore = 0, resumed = false, unknownCount = 0,
             )
         }
@@ -404,6 +412,7 @@ class StudyViewModel(private val app: FlashcardsApp, scope: String, private val 
         s.copy(
             queue = practiceStep(s.queue, id, correct),
             finished = s.finished + if (correct) 1 else 0,
+            seen = s.seen + id,
             tally = s.tally + (g to (s.tally.getValue(g) + 1)),
             missed = if (!correct && id !in s.missed) s.missed + id else s.missed,
             flipped = false,
@@ -497,7 +506,7 @@ private fun SessionDone(ui: StudyUi, leave: @Composable androidx.compose.foundat
             if (ui.missed.isNotEmpty()) {
                 Label("Fichas que você errou (${ui.missed.size})", onPanel = true)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for (id in ui.missed) Text("• ${ui.cards[id]?.front ?: ""}", style = Type.mono(14.sp))
+                    for (id in ui.missed) Text("• ${labelMedia(ui.cards[id]?.front ?: "")}", style = Type.mono(14.sp))
                 }
             }
         }
@@ -513,11 +522,21 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
     LaunchedEffect(ui.flipped) { if (!ui.typing || ui.flipped) runCatching { focus.requestFocus() } }
     val note = current.noteId?.let { ui.notes[it] }
     val cloze = note?.takeIf { it.type == NoteType.CLOZE }
-    // No cloze, a resposta a digitar é só o trecho escondido.
-    val expected = cloze?.let { clozeAnswer(it.front, current.ord) } ?: current.back
+    val occ = note?.takeIf { it.type == NoteType.OCCLUSION }
+    val occlusion = remember(occ) { occ?.let { Occlusion.parse(it.masks) } }
+    val occImage = remember(occ) { occ?.let { firstImage(it.front) } }
+    // No cloze, a resposta a digitar é só o trecho escondido; na oclusão, o rótulo da região.
+    val expected = stripMedia(
+        when {
+            cloze != null -> clozeAnswer(cloze.front, current.ord)
+            occlusion != null -> occlusion.answer(current.ord)
+            else -> current.back
+        },
+    )
     val check = remember(current.id, ui.flipped, ui.typing) { if (ui.typing && ui.flipped) compareAnswer(ui.typed, expected) else null }
     val kind = when {
         cloze != null -> "Lacuna ${current.ord}"
+        occ != null -> "Oclusão ${current.ord}"
         note != null && current.ord == 1 -> "Invertida"
         else -> null
     }
@@ -528,10 +547,7 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
     val a = remaining.count { it == CardState.LEARNING }
     val r = remaining.count { it == CardState.REVIEW }
     // O contador conta o dia: o que já foi feito antes de entrar nesta sessão entra na conta.
-    val done = ui.doneBefore + ui.finished
-    val all = ui.doneBefore + ui.total
-    val lit = Math.round(done * 10f / all)
-    val pos = minOf(done + 1, all)
+    val progress = studyProgress(ui.doneBefore, ui.finished, ui.seen.size, ui.total, current.id in ui.seen)
     val tag = current.tags.lastOrNull() ?: ""
     val grade = { g: Grade ->
         haptics.performHapticFeedback(HapticFeedbackType.Confirm)
@@ -607,8 +623,16 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
             },
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("${pad(pos, 2)}/${pad(all, 2)}", style = Type.mono(12.sp, 0.1.em))
-                SegBar(maxOf(1, lit), lcd.ink, lcd.ink.copy(alpha = 0.16f), Modifier.weight(1f))
+                Text("${pad(progress.pos, 2)}/${pad(progress.all, 2)}", style = Type.mono(12.sp, 0.1.em))
+                // Cheio: fichas concluídas. Meio-tom: vistas, mas que ainda voltam nesta sessão.
+                SegBar(
+                    maxOf(1, progress.lit),
+                    lcd.ink,
+                    lcd.ink.copy(alpha = 0.16f),
+                    Modifier.weight(1f),
+                    partial = progress.seenLit,
+                    partialColor = lcd.ink.copy(alpha = 0.45f),
+                )
                 Text("N${pad(n, 2)} A${pad(a, 2)} R${pad(r, 2)}", style = Type.mono(12.sp, 0.1.em))
             }
             if (ui.practice) Label("Treino: as respostas não mudam o agendamento")
@@ -647,6 +671,10 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
                                 FaceHeader(listOfNotNull("Frente", kind).joinToString(" · "), tag, lcd.pm)
                                 if (cloze != null) {
                                     ClozeText(clozeRender(cloze.front, current.ord, reveal = false), lcd.pt, lcd.panel, hidden = true)
+                                } else if (occlusion != null && occImage != null) {
+                                    Column(Modifier.padding(vertical = 14.dp)) {
+                                        OcclusionImage(occImage.file, occImage.alt, occlusion, current.ord, reveal = false)
+                                    }
                                 } else {
                                     CardText(current.front, 38.sp)
                                 }
@@ -664,13 +692,19 @@ private fun StudyCard(ui: StudyUi, current: Card, vm: StudyViewModel, leave: @Co
                             CompositionLocalProvider(LocalContentColor provides lcd.panel) {
                                 FaceHeader(listOfNotNull(if (ui.learning) "Aprender" else "Verso", kind).joinToString(" · "), tag, lcd.panel)
                                 Column {
-                                    if (cloze == null) {
-                                        MathText(listOf("> ${current.front}" to false), Type.mono(13.sp, 0.06.em), Modifier.padding(bottom = 12.dp))
+                                    if (cloze == null && occ == null) {
+                                        MathText(listOf("> ${labelMedia(current.front)}" to false), Type.mono(13.sp, 0.06.em), Modifier.padding(bottom = 12.dp))
                                     }
                                     if (check != null && !ui.learning) TypedCheck(check, ui.typed.isBlank())
                                     if (cloze != null) {
                                         ClozeText(clozeRender(cloze.front, current.ord, reveal = true), lcd.panel, lcd.back, hidden = false)
-                                        if (cloze.back.isNotBlank()) MathText(listOf(cloze.back to false), Type.mono(15.sp), Modifier.padding(bottom = 12.dp))
+                                        if (cloze.back.isNotBlank()) RichText(listOf(cloze.back to false), Type.mono(15.sp), Modifier.padding(bottom = 12.dp))
+                                    } else if (occlusion != null && occImage != null) {
+                                        Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            OcclusionImage(occImage.file, occImage.alt, occlusion, current.ord, reveal = true)
+                                            occlusion.answer(current.ord).takeIf { it.isNotEmpty() }?.let { CardText(it, 28.sp) }
+                                            occ?.back?.takeIf { it.isNotBlank() }?.let { RichText(listOf(it to false), Type.mono(15.sp)) }
+                                        }
                                     } else {
                                         CardText(current.back, 28.sp)
                                     }
@@ -811,7 +845,7 @@ private fun Explanation(text: String, title: String = "Por quê", prominent: Boo
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(title.up(), style = Type.mono(11.sp, 0.16.em))
-        MathText(listOf(text to false), Type.mono(if (prominent) 17.sp else 15.sp))
+        RichText(text, Type.mono(if (prominent) 17.sp else 15.sp))
     }
 }
 
@@ -829,14 +863,14 @@ private fun ClozeText(parts: List<Pair<String, Boolean>>, markBg: androidx.compo
         length > 60 -> 28.sp
         else -> 34.sp
     }
-    MathText(parts, Type.lcd(size).copy(lineHeight = size * 1.15), Modifier.padding(vertical = 14.dp), markBg, markFg, maskIsText = hidden)
+    RichText(parts, Type.lcd(size).copy(lineHeight = size * 1.15), Modifier.padding(vertical = 14.dp), markBg, markFg, maskIsText = hidden)
 }
 
 @Composable
 private fun CardText(text: String, size: androidx.compose.ui.unit.TextUnit) {
     // O texto da ficha fica como foi escrito: em caixa-alta, δ vira Δ, n vira N, "Co" vira "CO" (a notação perde o sentido).
     // Fórmulas entre \( \) ou \[ \] são desenhadas pelo KaTeX.
-    MathText(listOf(text to false), Type.lcd(size).copy(lineHeight = size * 1.02), Modifier.padding(vertical = 14.dp))
+    RichText(text, Type.lcd(size).copy(lineHeight = size * 1.02), Modifier.padding(vertical = 14.dp))
 }
 
 /** Tecla de resposta: nome, prazo que ela vai gerar e de 1 a 4 quadradinhos acesos. */

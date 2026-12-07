@@ -47,3 +47,28 @@ fun formatCountdown(ms: Long): Pair<Int, Int> {
     val total = max(0, ceil(ms / 1000.0).toInt())
     return (total / 60) to (total % 60)
 }
+
+/**
+ * O contador e a barra do topo do estudo. [pos] é a ficha da vez entre as [all] do dia; [lit] são os segmentos
+ * (de 10) das fichas concluídas e [seenLit] os das já vistas pelo menos uma vez, concluídas ou não.
+ */
+data class StudyProgress(val pos: Int, val all: Int, val lit: Int, val seenLit: Int)
+
+/**
+ * Progresso do estudo. Uma ficha só é concluída quando sai da sessão, e uma ficha nova costuma voltar algumas vezes
+ * (em aprendizado) antes disso: contando só as concluídas, o contador ficava parado enquanto a pessoa respondia.
+ * Por isso a posição conta as fichas já vistas ([seen], nesta sessão), e a ficha da vez só soma uma se for inédita
+ * ([currentSeen] falso). [doneBefore]: fichas feitas hoje antes desta sessão, que contam como vistas e concluídas.
+ */
+fun studyProgress(doneBefore: Int, finished: Int, seen: Int, total: Int, currentSeen: Boolean): StudyProgress {
+    val all = maxOf(1, doneBefore + total)
+    val done = doneBefore + finished
+    val viewed = maxOf(done, doneBefore + seen)
+    fun segs(k: Int) = Math.round(k * 10f / all).coerceIn(0, 10)
+    return StudyProgress(
+        pos = minOf(viewed + if (currentSeen) 0 else 1, all).coerceAtLeast(1),
+        all = all,
+        lit = segs(done),
+        seenLit = segs(viewed),
+    )
+}

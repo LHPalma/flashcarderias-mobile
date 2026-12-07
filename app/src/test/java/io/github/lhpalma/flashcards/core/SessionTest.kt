@@ -110,3 +110,35 @@ class SiblingsTest {
         assertEquals(setOf(10L, 20L, 30L), seen)
     }
 }
+
+class StudyProgressTest {
+    @Test fun startsAtTheFirstCard() {
+        assertEquals(StudyProgress(pos = 1, all = 10, lit = 0, seenLit = 0), studyProgress(0, 0, 0, 10, currentSeen = false))
+    }
+
+    @Test fun movesWhileNewCardsAreStillInLearning() {
+        // Quatro fichas novas respondidas, todas voltando: nenhuma concluída, mas a quinta é a da vez.
+        val p = studyProgress(doneBefore = 0, finished = 0, seen = 4, total = 10, currentSeen = false)
+        assertEquals(5, p.pos)
+        assertEquals(0, p.lit)
+        assertEquals(4, p.seenLit)
+    }
+
+    @Test fun aReturningCardDoesNotAdvanceTheCounter() {
+        assertEquals(4, studyProgress(0, 1, 4, 10, currentSeen = true).pos)
+    }
+
+    @Test fun countsTheDayBeforeThisSession() {
+        val p = studyProgress(doneBefore = 5, finished = 2, seen = 3, total = 5, currentSeen = false)
+        assertEquals(10, p.all)
+        assertEquals(7, p.lit)
+        assertEquals(8, p.seenLit)
+        assertEquals(9, p.pos)
+    }
+
+    @Test fun neverGoesPastTheTotal() {
+        val p = studyProgress(0, 9, 10, 10, currentSeen = false)
+        assertEquals(10, p.pos)
+        assertEquals(10, p.seenLit)
+    }
+}

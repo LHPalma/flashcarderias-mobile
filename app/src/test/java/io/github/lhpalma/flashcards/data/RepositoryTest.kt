@@ -174,6 +174,36 @@ class RepositoryTest {
         assertNull(dao.note(id))
     }
 
+    @Test fun `oclusao cria uma ficha por grupo e editar nao perde o agendamento`() = runBlocking {
+        val deck = repo.createDeck("D")
+        val occ = io.github.lhpalma.flashcards.core.Occlusion(
+            listOf(
+                io.github.lhpalma.flashcards.core.OcclusionMask(1, 0.1f, 0.1f, 0.2f, 0.2f, "fêmur"),
+                io.github.lhpalma.flashcards.core.OcclusionMask(2, 0.5f, 0.5f, 0.6f, 0.6f, "tíbia"),
+            ),
+        )
+        val id = repo.saveNote(deck, null, NoteType.OCCLUSION, "![perna](p.png)", "", "", emptyList(), reverse = false, masks = occ.toJson())
+        assertEquals(occ, io.github.lhpalma.flashcards.core.Occlusion.parse(dao.note(id)!!.masks))
+        val cards = dao.cardsOfNote(id).sortedBy { it.ord }
+        assertEquals(listOf(1, 2), cards.map { it.ord })
+        assertEquals("fêmur", cards[0].back)
+        assertEquals(setOf("p.png"), repo.usedMedia()) // a imagem da oclusão não some na limpeza
+
+        // Estuda o grupo 1; depois apaga o grupo 2 e cria o 3. O 1 mantém o agendamento.
+        val studied = repo.gradeCard(cards[0].id, 3, System.currentTimeMillis())
+        val edited = occ.copy(masks = listOf(occ.masks[0], occ.masks[1].copy(n = 3, label = "fíbula")))
+        repo.saveNote(deck, dao.note(id)!!, NoteType.OCCLUSION, "![perna](p.png)", "", "", emptyList(), reverse = false, masks = edited.toJson())
+        val after = dao.cardsOfNote(id).associateBy { it.ord }
+        assertEquals(setOf(1, 3), after.keys)
+        assertEquals(studied.due, after.getValue(1).due)
+        assertEquals("fíbula", after.getValue(3).back)
+
+        // Backup leva as regiões; o .txt do Anki leva cada ficha com o texto dela.
+        repo.importBackup(repo.decodeBackup(repo.encodeBackup(repo.exportBackup())))
+        assertEquals(edited, io.github.lhpalma.flashcards.core.Occlusion.parse(dao.note(id)!!.masks))
+        assertEquals(listOf("fêmur", "fíbula"), repo.ankiRows(deck).map { it.back })
+    }
+
     @Test fun `importa linha com lacunas do Anki e exporta a nota uma vez so`() = runBlocking {
         val deck = repo.importDeck(
             listOf("Livro"),

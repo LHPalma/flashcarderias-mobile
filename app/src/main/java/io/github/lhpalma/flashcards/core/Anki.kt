@@ -17,9 +17,37 @@ private val MANY_NL = Regex("\n{3,}")
 private val HEADER = Regex("^#(\\w[\\w ]*):(.*)$")
 private val SPACES = Regex("\\s+")
 
-/** Converte o HTML simples que o Anki exporta em texto puro. */
+private val IMG = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
+private fun attr(tag: String, name: String): String? =
+    Regex("""\b$name\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", RegexOption.IGNORE_CASE).find(tag)
+        ?.let { m -> m.groupValues.drop(1).firstOrNull { it.isNotEmpty() } }
+
+/** `<img src="a.jpg" alt="x">`, como o Anki exporta, vira `![x](a.jpg)`, o formato de imagem das fichas. */
+fun imgTagsToMarkdown(s: String): String = IMG.replace(s) { m ->
+    val src = attr(m.value, "src") ?: return@replace ""
+    val alt = htmlToText(attr(m.value, "alt") ?: "")
+    // Um nome que não é de arquivo simples (com pasta, espaço, endereço da web) não teria como ser achado no app.
+    // A imagem já ocupa a linha dela no estudo, mesmo no meio de um parágrafo: não precisa de quebra de linha em volta.
+    if (isMediaName(src)) imageMarkdown(src, alt) else if (alt.isEmpty()) "[imagem]" else "[imagem: $alt]"
+}
+
+/**
+ * Troca os nomes de arquivo das imagens citadas no texto (em `src="…"` e em `](…)`) pelos de [names]: ao importar um
+ * `.zip`, cada imagem ganha o nome com que foi guardada no app.
+ */
+fun renameMediaRefs(text: String, names: Map<String, String>): String {
+    if (names.isEmpty()) return text
+    val src = Regex("""(\bsrc\s*=\s*)(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
+    val md = Regex("""(!\[[^\]\n]*]\()([^)\n]+)\)""")
+    return md.replace(src.replace(text) { m ->
+        val old = m.groupValues[2].ifEmpty { m.groupValues[3] }
+        names[old]?.let { "${m.groupValues[1]}\"$it\"" } ?: m.value
+    }) { m -> names[m.groupValues[2]]?.let { "${m.groupValues[1]}$it)" } ?: m.value }
+}
+
+/** Converte o HTML simples que o Anki exporta em texto puro. Imagens viram `![descrição](arquivo)`. */
 fun htmlToText(s: String): String =
-    s.replace(BR, "\n")
+    imgTagsToMarkdown(s).replace(BR, "\n")
         .replace(BLOCK_END, "\n")
         .replace(TAG, "")
         .replace("&nbsp;", " ")
@@ -81,7 +109,7 @@ fun parseAnki(text: String): ParsedDeck {
  * (o cabeçalho `#tags column:4` avisa o Anki e o app web, que continuam lendo as tags certas).
  */
 fun toAnki(deckName: String, cards: List<ParsedCard>): String {
-    fun cell(s: String) = s.replace("\t", " ").replace(Regex("\r?\n"), "<br>")
+    fun cell(s: String) = imagesToImgTags(escapeDiagrams(s)).replace("\t", " ").replace(Regex("\r?\n"), "<br>")
     val withExplanation = cards.any { it.explanation.isNotBlank() }
     val head = listOf("#separator:tab", "#html:true", "#deck:$deckName", "#tags column:${if (withExplanation) 4 else 3}")
     val rows = cards.map {

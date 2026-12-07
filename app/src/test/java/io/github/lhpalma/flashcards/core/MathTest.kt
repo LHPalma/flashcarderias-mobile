@@ -63,4 +63,29 @@ class MathTest {
     @Test fun newlinesBecomeBreaks() {
         assertTrue(body(mathHtml(listOf("a\nb \\(x\\)" to false), style)).startsWith("a<br>b "))
     }
+
+    @Test fun previewKeepsShortTextAsIs() {
+        assertEquals("a \\(x^2\\) b", mathPreview("a  \\(x^2\\)\n b", 50))
+    }
+
+    @Test fun previewNeverCutsAFormula() {
+        val t = "o grau é \\(\\frac{1}{n}\\sum_v d(v) = \\frac{2m}{n}\\) e mais texto"
+        assertEquals("o grau é…", mathPreview(t, 20))
+        assertEquals("o grau é \\(\\frac{1}{n}\\sum_v d(v) = \\frac{2m}{n}\\) e mais…", mathPreview(t, 60))
+    }
+
+    @Test fun previewCutsPlainTextAtASpace() {
+        assertEquals("um dois…", mathPreview("um dois três quatro", 10))
+    }
+
+    @Test fun punctuationAfterAFormulaStaysOnItsLine() {
+        val b = body(mathHtml(listOf("como \\(a/b\\), depende" to false), style))
+        assertTrue(b, b.startsWith("como <span class=\"nb\"><span class=\"tex\" data-display=\"false\">a/b</span>,</span> depende"))
+    }
+
+    @Test fun onlyPunctuationRightAfterTheFormulaIsGlued() {
+        val b = body(mathHtml(listOf("\\(x\\) e, \\[y\\]. fim" to false), style))
+        assertFalse(b, b.contains("e,</span>"))
+        assertFalse(b, b.contains("nb\"><div"))
+    }
 }

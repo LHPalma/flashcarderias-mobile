@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import io.github.lhpalma.flashcards.core.imageRefs
 import kotlinx.serialization.json.Json
 import java.util.Locale
 
@@ -267,6 +268,7 @@ class Repository(private val db: AppDatabase) {
         tags: List<String>,
         reverse: Boolean,
         fromCard: Card? = null,
+        masks: String = "",
     ): Long = db.withTransaction {
         val now = System.currentTimeMillis()
         val text = if (type == NoteType.CLOZE) normalizeCloze(front) else front
@@ -274,12 +276,13 @@ class Repository(private val db: AppDatabase) {
         val saved = base.copy(
             type = type, front = text, back = back, explanation = explanation, tags = tags,
             reverse = reverse && type == NoteType.BASIC,
+            masks = if (type == NoteType.OCCLUSION) masks else "",
         )
         val id = if (note == null) dao.insertNote(saved) else saved.id.also { dao.updateNote(saved) }
         if (fromCard != null) dao.updateCard(fromCard.copy(noteId = id, ord = 0))
 
         val existing = dao.cardsOfNote(id).associateBy { it.ord }
-        val faces = noteFaces(type, text, back, saved.reverse)
+        val faces = noteFaces(type, text, back, saved.reverse, saved.masks)
         for (f in faces) {
             val c = existing[f.ord]
             if (c != null) {
@@ -301,7 +304,7 @@ class Repository(private val db: AppDatabase) {
 
     /**
      * Linhas para exportar no formato do Anki: cada nota sai uma vez só, com o texto original (as lacunas ficam no
-     * formato `{{c1::...}}`, que o Anki entende); as fichas avulsas saem como estão.
+     * formato `{{c1::...}}`, que o Anki entende); as fichas avulsas e as de oclusão saem como estão.
      */
     suspend fun ankiRows(deckId: Long): List<ParsedCard> {
         val notes = dao.allNotes().filter { it.deckId == deckId }.associateBy { it.id }
@@ -309,7 +312,8 @@ class Repository(private val db: AppDatabase) {
         return dao.cardsOfDeck(deckId).sortedBy { it.id }.mapNotNull { c ->
             val n = c.noteId?.let { notes[it] }
             when {
-                n == null -> ParsedCard(c.front, c.back, c.tags, c.explanation)
+                // O Anki não tem como guardar as regiões da oclusão: cada ficha sai com o texto dela.
+                n == null || n.type == NoteType.OCCLUSION -> ParsedCard(c.front, c.back, c.tags, c.explanation)
                 done.add(n.id) -> ParsedCard(n.front, n.back, n.tags, n.explanation)
                 else -> null
             }
@@ -500,6 +504,10 @@ class Repository(private val db: AppDatabase) {
 
     /** Muda sempre que há uma revisão nova: serve para refazer a conta do lembrete. */
     fun observeReviewCount() = dao.observeReviewCount()
+
+    /** Imagens usadas por alguma ficha ou nota. */
+    suspend fun usedMedia(): Set<String> = (dao.allCards().flatMap { listOf(it.front, it.back, it.explanation) } +
+        dao.allNotes().flatMap { listOf(it.front, it.back, it.explanation) }).flatMapTo(mutableSetOf()) { imageRefs(it) }
 
     /* ---------- backup ---------- */
 
