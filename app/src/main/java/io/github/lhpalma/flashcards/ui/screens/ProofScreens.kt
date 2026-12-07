@@ -37,11 +37,13 @@ import io.github.lhpalma.flashcards.FlashcardsApp
 import io.github.lhpalma.flashcards.core.ProofParse
 import io.github.lhpalma.flashcards.core.ProofStep
 import io.github.lhpalma.flashcards.core.ProofText
+import io.github.lhpalma.flashcards.core.formatDue
 import io.github.lhpalma.flashcards.core.labelMedia
 import io.github.lhpalma.flashcards.core.mathPreview
 import io.github.lhpalma.flashcards.core.parseMissed
 import io.github.lhpalma.flashcards.core.parseProof
 import io.github.lhpalma.flashcards.core.proofOptions
+import io.github.lhpalma.flashcards.core.startOfDay
 import io.github.lhpalma.flashcards.data.Proof
 import io.github.lhpalma.flashcards.ui.components.ConfirmDialog
 import io.github.lhpalma.flashcards.ui.components.DialogTitle
@@ -80,13 +82,22 @@ private fun title(p: Proof): String {
     return mathPreview(labelMedia(text), 160)
 }
 
-private fun status(p: Proof): String {
+/** Se o dia da revisão já chegou. */
+fun proofIsDue(p: Proof, now: Long): Boolean = p.due != null && p.due <= now
+
+/** "em 3 d": quando é a revisão marcada para um dia que ainda não chegou. */
+private fun inTime(due: Long, now: Long) = "em ${formatDue(due, startOfDay(now))}"
+
+private fun status(p: Proof, now: Long): String {
     val total = (parseProof(p.source) as? ProofParse.Ok)?.proof?.steps?.size ?: return "COM ERRO NO TEXTO"
-    return when {
+    val state = when {
         p.position > 0 || p.missed.isNotEmpty() -> "PAROU NA PASSAGEM ${p.position + 1} DE $total"
         p.doneAt != null -> "${total - parseMissed(p.lastMissed).size} DE $total DE PRIMEIRA"
+        p.due != null -> passages(total).up()
         else -> "NOVA · ${passages(total).up()}"
     }
+    val due = p.due ?: return state
+    return "$state · " + if (proofIsDue(p, now)) "REVISAR HOJE" else "REVISÃO ${inTime(due, now).up()}"
 }
 
 /* ---------- lista ---------- */
@@ -117,7 +128,9 @@ fun ProofsScreen(deckId: Long, onBack: () -> Unit, open: (Long) -> Unit) {
             list == null -> EmptyText("Carregando…")
             list.isEmpty() -> EmptyText("Nenhuma demonstração neste deck.")
             else -> LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(list, key = { it.id }) { p ->
+                val now = System.currentTimeMillis()
+                // As que vencem hoje vêm primeiro.
+                items(list.sortedBy { !proofIsDue(it, now) }, key = { it.id }) { p ->
                     val shape = RoundedCornerShape(10.dp)
                     Column(
                         Modifier
@@ -129,7 +142,7 @@ fun ProofsScreen(deckId: Long, onBack: () -> Unit, open: (Long) -> Unit) {
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(remember(p.source, p.position, p.missed, p.lastMissed, p.doneAt) { status(p) }, style = Type.mono(11.sp, 0.14.em), color = lcd.muted)
+                        Text(remember(p) { status(p, now) }, style = Type.mono(11.sp, 0.14.em), color = lcd.muted)
                         MathText(listOf(remember(p.source) { title(p) } to false), Type.mono(16.sp))
                     }
                 }
@@ -270,6 +283,8 @@ private fun ProofBody(
                                 if (done.isEmpty()) "" else " Reveja: ${done.sorted().joinToString(", ") { "${it + 1}" }}.",
                             style = Type.mono(15.sp),
                         )
+                        val now = System.currentTimeMillis()
+                        proof.due?.takeIf { it > now }?.let { Text("Próxima revisão ${inTime(it, now)}.", style = Type.mono(15.sp)) }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Key("Refazer", onRestart, Modifier.weight(1f), KeyVariant.OUTLINE)

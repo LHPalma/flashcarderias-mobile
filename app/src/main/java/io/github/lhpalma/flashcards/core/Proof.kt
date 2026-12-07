@@ -1,6 +1,7 @@
 // Demonstrações em passagens: o enunciado e, a cada passagem, a linha certa entre alternativas. Lógica pura, sem Android.
 package io.github.lhpalma.flashcards.core
 
+import kotlin.math.roundToInt
 import kotlin.random.Random
 
 /** Uma passagem: [answer] é a linha certa, que entra na demonstração; [why] aparece quando se erra. */
@@ -78,3 +79,17 @@ fun proofOptions(step: ProofStep, seed: Long): List<String> = (listOf(step.answe
 fun parseMissed(text: String): Set<Int> = text.split(',').mapNotNull { it.trim().toIntOrNull() }.toSortedSet()
 
 fun formatMissed(missed: Set<Int>): String = missed.sorted().joinToString(",")
+
+/**
+ * Dias até rever a demonstração inteira, depois de uma tentativa com [missed] das [total] passagens erradas.
+ * Sem erro o intervalo cresce bem (3 dias, depois 2,5×); com poucos erros (até um terço) cresce pouco (1 dia, depois
+ * 1,2×); com mais que isso, volta no dia seguinte. [interval] é o anterior (0 = primeira vez).
+ */
+fun nextProofInterval(interval: Int, total: Int, missed: Int): Int {
+    val next = when {
+        missed == 0 -> if (interval == 0) 3 else (interval * 2.5).roundToInt()
+        missed <= maxOf(1, total / 3) -> if (interval == 0) 1 else maxOf(interval + 1, (interval * 1.2).roundToInt())
+        else -> 1
+    }
+    return minOf(next, 365)
+}

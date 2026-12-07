@@ -608,4 +608,63 @@ class RepositoryTest {
         repo.importBackup(backup)
         assertEquals(1, dao.allProofs().size)
     }
+
+    /** Termina a demonstração de duas passagens, errando antes as de [wrong]. */
+    private suspend fun finish(id: Long, now: Long, vararg wrong: Int): Proof {
+        val run = dao.proof(id)!!.runs
+        for (step in 0..1) {
+            if (step in wrong) repo.answerProof(id, run, step, correct = false, now = now)
+            repo.answerProof(id, run, step, correct = true, now = now)
+        }
+        return dao.proof(id)!!
+    }
+
+    @Test fun `terminar marca a revisao, e o intervalo cresce quando feita no dia`() = runBlocking {
+        val now = System.currentTimeMillis()
+        val id = repo.saveProof(repo.createDeck("d"), null, proofText)
+        assertNull(dao.proof(id)!!.due)
+        val first = finish(id, now)
+        assertEquals(3, first.interval)
+        assertEquals(addDays(now, 3), first.due)
+
+        val second = finish(id, first.due!!)
+        assertEquals(8, second.interval)
+        assertEquals(addDays(first.due!!, 8), second.due)
+
+        val third = finish(id, second.due!!, 0, 1) // errou tudo: volta amanhã
+        assertEquals(1, third.interval)
+        assertEquals(addDays(second.due!!, 1), third.due)
+    }
+
+    @Test fun `refazer antes do dia nao adia, mas errar adianta`() = runBlocking {
+        val now = System.currentTimeMillis()
+        val id = repo.saveProof(repo.createDeck("d"), null, proofText)
+        val first = finish(id, now)
+        val again = finish(id, now)
+        assertEquals(first.due, again.due)
+        assertEquals(3, again.interval)
+
+        val failed = finish(id, now, 0, 1)
+        assertEquals(addDays(now, 1), failed.due)
+    }
+
+    @Test fun `a prova do deck aperta a revisao da demonstracao`() = runBlocking {
+        val now = System.currentTimeMillis()
+        val deck = repo.createDeck("d")
+        val id = repo.saveProof(deck, null, proofText)
+        finish(id, now)
+        repo.setExamDate(deck, addDays(now, 2), now)
+        assertTrue(dao.proof(id)!!.due!! < addDays(now, 2))
+
+        val other = repo.saveProof(deck, null, proofText)
+        assertTrue(finish(other, now).due!! < addDays(now, 2))
+    }
+
+    @Test fun `mudar o texto mantem a data de revisao`() = runBlocking {
+        val deck = repo.createDeck("d")
+        val id = repo.saveProof(deck, null, proofText)
+        val done = finish(id, System.currentTimeMillis())
+        repo.saveProof(deck, id, proofText + "\n- e")
+        assertEquals(done.due, dao.proof(id)!!.due)
+    }
 }
