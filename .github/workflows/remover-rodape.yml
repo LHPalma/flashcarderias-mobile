@@ -1,0 +1,55 @@
+name: Remover rodapé dos PRs
+
+on:
+  pull_request_target:
+    types: [opened, edited, reopened]
+  workflow_dispatch: # rodar à mão limpa todos os PRs, inclusive os antigos
+
+permissions:
+  pull-requests: write
+
+jobs:
+  limpar:
+    runs-on: ubuntu-latest
+    steps:
+      # Sem checkout: nada do código do PR roda aqui, e a descrição nunca passa pelo shell.
+      - name: Tirar o rodapé do fim da descrição
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          import json, os, re, subprocess
+
+          # Só no fim da descrição; o mesmo texto no meio dela fica.
+          RODAPES = [
+              re.compile(r"(?:^---\s+)?^_Generated (?:by|with) \[Claude Code\]\(https://claude\.(?:ai|com)/[^)\s]*\)_\s*\Z", re.M),
+              re.compile(r"^🤖 Generated with \[Claude Code\]\(https://claude\.(?:ai|com)/[^)\s]*\)(?:\s+https://claude\.ai/code/session_\w+)?\s*\Z", re.M),
+          ]
+
+          def limpar(texto):
+              antes = None
+              while texto != antes:
+                  antes = texto
+                  for rodape in RODAPES:
+                      texto, n = rodape.subn("", texto)
+                      if n:
+                          texto = texto.rstrip()
+              return texto
+
+          def api(*args, **kw):
+              return subprocess.run(["gh", "api", *args], check=True, capture_output=True, text=True, **kw).stdout
+
+          repo = os.environ["REPO"]
+          if os.environ["PR"]:
+              numeros = [os.environ["PR"]]
+          else:
+              numeros = api("--paginate", f"repos/{repo}/pulls?state=all&per_page=100", "--jq", ".[].number").split()
+
+          for n in numeros:
+              corpo = json.loads(api(f"repos/{repo}/pulls/{n}")).get("body") or ""
+              novo = limpar(corpo)
+              if novo != corpo:
+                  api("-X", "PATCH", f"repos/{repo}/pulls/{n}", "--input", "-", input=json.dumps({"body": novo}))
+                  print(f"#{n}: rodapé removido")
