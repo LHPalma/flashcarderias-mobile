@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import io.github.lhpalma.flashcards.FlashcardsApp
+import io.github.lhpalma.flashcards.core.addDays
 import io.github.lhpalma.flashcards.data.ThemeId
 import io.github.lhpalma.flashcards.ui.screens.ProofScreen
 import io.github.lhpalma.flashcards.ui.screens.ProofsScreen
@@ -78,6 +79,7 @@ class ProofUiTest {
         shot("demonstracao-passagem-2")
         rule.onNodeWithText("a(X − μ)").performClick()
         waitText("1 de 2 de primeira")
+        waitText("Próxima revisão em 1 d")
         shot("demonstracao-completa")
         assertEquals("0", runBlocking { app.db.dao().proof(ids.second) }!!.lastMissed)
     }
@@ -88,5 +90,17 @@ class ProofUiTest {
         rule.setContent { FlashcardsTheme(ThemeId.AMBER) { ProofsScreen(ids.first, onBack = {}, open = {}) } }
         waitText("PAROU NA PASSAGEM 2 DE 2")
         shot("demonstracao-lista")
+    }
+
+    @Test fun `a lista mostra quando revisar`() {
+        val (app, ids) = setUp()
+        runBlocking {
+            val fourDaysAgo = addDays(System.currentTimeMillis(), -4)
+            app.repo.answerProof(ids.second, run = 0, step = 0, correct = true, now = fourDaysAgo)
+            app.repo.answerProof(ids.second, run = 0, step = 1, correct = true, now = fourDaysAgo)
+        }
+        rule.setContent { FlashcardsTheme(ThemeId.AMBER) { ProofsScreen(ids.first, onBack = {}, open = {}) } }
+        waitText("REVISAR HOJE")
+        shot("demonstracao-revisar")
     }
 }

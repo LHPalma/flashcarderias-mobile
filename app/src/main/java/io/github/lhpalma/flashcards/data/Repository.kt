@@ -18,9 +18,11 @@ import io.github.lhpalma.flashcards.core.ProofParse
 import io.github.lhpalma.flashcards.core.parseProof
 import io.github.lhpalma.flashcards.core.parseMissed
 import io.github.lhpalma.flashcards.core.formatMissed
+import io.github.lhpalma.flashcards.core.nextProofInterval
 import io.github.lhpalma.flashcards.core.SNOOZE_DAYS
 import io.github.lhpalma.flashcards.core.Memory
 import io.github.lhpalma.flashcards.core.capForExam
+import io.github.lhpalma.flashcards.core.addDays
 import io.github.lhpalma.flashcards.core.memoryFromClassic
 import io.github.lhpalma.flashcards.core.replayFsrs
 import io.github.lhpalma.flashcards.core.descendantIds
@@ -183,6 +185,9 @@ class Repository(private val db: AppDatabase) {
             val reviews = dao.cardsOfDeck(deckId).filter { it.state == CardState.REVIEW }
             val dues = spreadBeforeExam(reviews.map { it.due }, now, exam)
             reviews.zip(dues).filter { (c, due) -> c.due != due }.forEach { (c, due) -> dao.updateCard(c.copy(due = due)) }
+            val proofs = dao.allProofs().filter { it.deckId == deckId && it.due != null }
+            val proofDues = spreadBeforeExam(proofs.map { it.due!! }, now, exam)
+            proofs.zip(proofDues).filter { (p, due) -> p.due != due }.forEach { (p, due) -> dao.updateProof(p.copy(due = due)) }
         }
     }
 
@@ -398,6 +403,8 @@ class Repository(private val db: AppDatabase) {
     /**
      * Registra a escolha na passagem [step] da tentativa [run]. Errar mantém a posição e marca a passagem; acertar a
      * última fecha a tentativa. Uma escolha atrasada (toque duplo), de uma passagem que já passou, não muda nada.
+     * Ao terminar, marca a próxima revisão ([nextProofInterval]), respeitando a prova do deck. Refazer antes do dia
+     * marcado só pode adiantar a revisão, nunca adiar.
      * Devolve as passagens erradas quando a tentativa termina; nulo enquanto ela continua.
      */
     suspend fun answerProof(id: Long, run: Int, step: Int, correct: Boolean, now: Long = System.currentTimeMillis()): Set<Int>? =
@@ -410,8 +417,16 @@ class Repository(private val db: AppDatabase) {
                 !correct -> dao.updateProof(proof.copy(missed = formatMissed(missed + step))).let { null }
                 step + 1 < steps.size -> dao.updateProof(proof.copy(position = step + 1)).let { null }
                 else -> {
+                    val early = proof.due?.takeIf { now < it }
+                    var interval = nextProofInterval(proof.interval, steps.size, missed.size)
+                    if (early != null) interval = minOf(interval, proof.interval)
+                    var due = capForExam(addDays(now, interval), now, dao.deck(proof.deckId)?.examDate)
+                    if (early != null) due = minOf(due, early)
                     dao.updateProof(
-                        proof.copy(position = 0, missed = "", doneAt = now, lastMissed = formatMissed(missed), runs = proof.runs + 1),
+                        proof.copy(
+                            position = 0, missed = "", doneAt = now, lastMissed = formatMissed(missed), runs = proof.runs + 1,
+                            interval = interval, due = due,
+                        ),
                     )
                     missed
                 }

@@ -24,7 +24,7 @@ class Converters {
 
 @Database(
     entities = [Deck::class, Group::class, Card::class, ReviewLog::class, MetaRow::class, Note::class, Proof::class],
-    version = 11,
+    version = 12,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -120,9 +120,16 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `proofs` ADD COLUMN `interval` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `proofs` ADD COLUMN `due` INTEGER")
+            }
+        }
+
         val MIGRATIONS = arrayOf(
             MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
-            MIGRATION_9_10, MIGRATION_10_11,
+            MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12,
         )
 
         fun open(context: Context): AppDatabase =

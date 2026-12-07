@@ -162,8 +162,8 @@ class DeckViewModel(private val app: FlashcardsApp, private val deckId: Long) : 
         }
     }
 
-    val proofs = repo.observeProofsOfDeck(deckId).map { it.size }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+    val proofs = repo.observeProofsOfDeck(deckId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     fun delete(card: Card, note: Note?) = viewModelScope.launch {
         if (note != null) repo.deleteNote(note.id) else repo.deleteCard(card.id)
@@ -325,8 +325,13 @@ fun DeckScreen(
                 }
             }
             item(key = "proofs") {
+                val toReview = proofs.count { proofIsDue(it, System.currentTimeMillis()) }
                 Key(
-                    if (proofs > 0) "Demonstrações · $proofs" else "Demonstrações",
+                    when {
+                        toReview > 0 -> "Demonstrações · $toReview para revisar"
+                        proofs.isNotEmpty() -> "Demonstrações · ${proofs.size}"
+                        else -> "Demonstrações"
+                    },
                     openProofs, Modifier.fillMaxWidth(), KeyVariant.OUTLINE, compact = true,
                 )
             }

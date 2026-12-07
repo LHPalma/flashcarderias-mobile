@@ -155,6 +155,10 @@ data class Proof(
     @ColumnInfo(defaultValue = "") val lastMissed: String = "",
     /** Quantas vezes foi até o fim (também muda a ordem das alternativas). */
     @ColumnInfo(defaultValue = "0") val runs: Int = 0,
+    /** Dias entre as revisões da demonstração inteira; 0 = nunca terminada. */
+    @ColumnInfo(defaultValue = "0") val interval: Int = 0,
+    /** Começo do dia da próxima revisão; nulo = nunca terminada. */
+    val due: Long? = null,
 )
 
 /** Chave/valor (configurações, estado do backup), com o valor em JSON. */

@@ -62,4 +62,14 @@ class ProofTest {
         assertEquals(setOf(0, 2), parseMissed("0,2"))
         assertEquals(emptySet<Int>(), parseMissed(""))
     }
+
+    @Test fun `o intervalo da revisao depende dos erros`() {
+        assertEquals(3, nextProofInterval(0, total = 6, missed = 0))
+        assertEquals(25, nextProofInterval(10, total = 6, missed = 0))
+        assertEquals(1, nextProofInterval(0, total = 6, missed = 2))
+        assertEquals(12, nextProofInterval(10, total = 6, missed = 2))
+        assertEquals(2, nextProofInterval(1, total = 2, missed = 1))
+        assertEquals(1, nextProofInterval(10, total = 6, missed = 3))
+        assertEquals(365, nextProofInterval(300, total = 6, missed = 0))
+    }
 }
