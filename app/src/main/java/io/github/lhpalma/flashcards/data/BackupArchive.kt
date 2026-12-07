@@ -84,7 +84,8 @@ object BackupArchive {
 
 /** Imagens usadas pelas fichas e notas do backup. */
 fun Backup.mediaRefs(): Set<String> =
-    (cards.flatMap { listOf(it.front, it.back, it.explanation) } + notes.flatMap { listOf(it.front, it.back, it.explanation) })
+    (cards.flatMap { listOf(it.front, it.back, it.explanation) } + notes.flatMap { listOf(it.front, it.back, it.explanation) } +
+        proofs.map { it.source })
         .flatMapTo(mutableSetOf()) { imageRefs(it) }
 
 /**

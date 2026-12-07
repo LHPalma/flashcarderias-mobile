@@ -18,6 +18,8 @@ import io.github.lhpalma.flashcards.ui.screens.DeckScreen
 import io.github.lhpalma.flashcards.ui.screens.DecksScreen
 import io.github.lhpalma.flashcards.ui.screens.GenerateScreen
 import io.github.lhpalma.flashcards.ui.screens.ProgressScreen
+import io.github.lhpalma.flashcards.ui.screens.ProofScreen
+import io.github.lhpalma.flashcards.ui.screens.ProofsScreen
 import io.github.lhpalma.flashcards.ui.screens.SettingsScreen
 import io.github.lhpalma.flashcards.ui.screens.StudyScreen
 import io.github.lhpalma.flashcards.ui.theme.FlashcardsTheme
@@ -64,6 +66,7 @@ internal fun AppNav() {
                 onBack = back,
                 study = { nav.navigate("study/$it") },
                 generate = { nav.navigate("generate/$deckId") },
+                openProofs = { nav.navigate("proofs/$deckId") },
                 generated = generated,
                 onGeneratedShown = { entry.savedStateHandle["generated"] = 0 },
             )
@@ -90,6 +93,12 @@ internal fun AppNav() {
         ) { entry ->
             val args = entry.arguments
             StudyScreen(scope = args?.getString("scope") ?: "all", mode = args?.getString("mode"), tag = args?.getString("tag"), onLeave = back)
+        }
+        composable("proofs/{id}", arguments = listOf(navArgument("id") { type = NavType.LongType })) { entry ->
+            ProofsScreen(deckId = entry.arguments?.getLong("id") ?: 0L, onBack = back, open = { nav.navigate("proof/$it") })
+        }
+        composable("proof/{id}", arguments = listOf(navArgument("id") { type = NavType.LongType })) { entry ->
+            ProofScreen(proofId = entry.arguments?.getLong("id") ?: 0L, onBack = back)
         }
         composable("progress") { ProgressScreen(onBack = back) }
         composable("settings") { SettingsScreen(onBack = back) }

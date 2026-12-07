@@ -556,4 +556,56 @@ class RepositoryTest {
         }
         assertTrue(firsts.size > 1) // a ordem muda de um dia para o outro
     }
+
+    /* ---------- demonstrações ---------- */
+
+    private val proofText = "Prove\n# p1\n+ a\n- b\n# p2\n+ c\n- d"
+
+    @Test fun `errar nao volta ao comeco, e acertar a ultima fecha a tentativa`() = runBlocking {
+        val deck = repo.createDeck("Probabilidade")
+        val id = repo.saveProof(deck, null, proofText)
+        assertNull(repo.answerProof(id, run = 0, step = 0, correct = true))
+        assertNull(repo.answerProof(id, run = 0, step = 1, correct = false))
+        assertEquals(1, dao.proof(id)!!.position) // continua na mesma passagem
+        assertEquals("1", dao.proof(id)!!.missed)
+
+        assertEquals(setOf(1), repo.answerProof(id, run = 0, step = 1, correct = true, now = 99))
+        val done = dao.proof(id)!!
+        assertEquals(0, done.position)
+        assertEquals("", done.missed)
+        assertEquals("1", done.lastMissed)
+        assertEquals(99L, done.doneAt)
+        assertEquals(1, done.runs)
+    }
+
+    @Test fun `um toque atrasado nao avanca duas vezes`() = runBlocking {
+        val id = repo.saveProof(repo.createDeck("d"), null, proofText)
+        repo.answerProof(id, run = 0, step = 0, correct = true)
+        repo.answerProof(id, run = 0, step = 0, correct = true)
+        repo.answerProof(id, run = 0, step = 0, correct = false)
+        assertEquals(1, dao.proof(id)!!.position)
+        assertEquals("", dao.proof(id)!!.missed)
+    }
+
+    @Test fun `mudar o texto descarta a tentativa, salvar igual nao`() = runBlocking {
+        val deck = repo.createDeck("d")
+        val id = repo.saveProof(deck, null, proofText)
+        repo.answerProof(id, run = 0, step = 0, correct = true)
+        repo.saveProof(deck, id, proofText)
+        assertEquals(1, dao.proof(id)!!.position)
+        repo.saveProof(deck, id, proofText + "\n- e")
+        assertEquals(0, dao.proof(id)!!.position)
+    }
+
+    @Test fun `demonstracoes vao no backup, guardam as imagens e saem com o deck`() = runBlocking {
+        val deck = repo.createDeck("d")
+        repo.saveProof(deck, null, "Veja ![figura](abc.png)\n# p\n+ a\n- b")
+        assertTrue("abc.png" in repo.usedMedia())
+        val backup = repo.decodeBackup(repo.encodeBackup(repo.exportBackup()))
+        assertTrue("abc.png" in backup.mediaRefs())
+        repo.deleteDeck(deck)
+        assertTrue(dao.allProofs().isEmpty())
+        repo.importBackup(backup)
+        assertEquals(1, dao.allProofs().size)
+    }
 }

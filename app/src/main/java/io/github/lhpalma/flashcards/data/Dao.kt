@@ -194,6 +194,38 @@ interface FlashDao {
     @Query("DELETE FROM notes")
     suspend fun clearNotes()
 
+    /* ---------- demonstrações ---------- */
+
+    @Query("SELECT * FROM proofs WHERE deckId = :deckId ORDER BY id")
+    fun observeProofsOfDeck(deckId: Long): Flow<List<Proof>>
+
+    @Query("SELECT * FROM proofs WHERE id = :id")
+    fun observeProof(id: Long): Flow<Proof?>
+
+    @Query("SELECT * FROM proofs WHERE id = :id")
+    suspend fun proof(id: Long): Proof?
+
+    @Query("SELECT * FROM proofs")
+    suspend fun allProofs(): List<Proof>
+
+    @Insert
+    suspend fun insertProof(proof: Proof): Long
+
+    @Insert
+    suspend fun insertProofs(proofs: List<Proof>)
+
+    @Update
+    suspend fun updateProof(proof: Proof)
+
+    @Query("DELETE FROM proofs WHERE id = :id")
+    suspend fun deleteProof(id: Long)
+
+    @Query("DELETE FROM proofs WHERE deckId = :deckId")
+    suspend fun deleteProofsOfDeck(deckId: Long)
+
+    @Query("DELETE FROM proofs")
+    suspend fun clearProofs()
+
     /* ---------- revisões ---------- */
 
     @Insert
